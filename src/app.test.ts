@@ -118,4 +118,25 @@ describe('stem-prism HTTP API', () => {
     })
     expect(res.statusCode).toBe(503)
   })
+
+  it('GET /health 在配置 WORKER_TOKEN 时准确返回 authRequired 与 authOk 状态', async () => {
+    const separator = new StemSeparator({ modelPath: './models/non-existent.onnx', provider: 'cpu' })
+    ;({ app } = createApp({ separator, workerToken: 'my-secret' }))
+
+    const wrong = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'x-worker-token': 'wrong' },
+    })
+    expect(wrong.statusCode).toBe(200)
+    expect(wrong.json()).toMatchObject({ authRequired: true, authOk: false })
+
+    const right = await app.inject({
+      method: 'GET',
+      url: '/health',
+      headers: { 'x-worker-token': 'my-secret' },
+    })
+    expect(right.statusCode).toBe(200)
+    expect(right.json()).toMatchObject({ authRequired: true, authOk: true })
+  })
 })

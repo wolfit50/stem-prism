@@ -49,18 +49,22 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
     },
   })
 
-  const checkAuth = (req: FastifyRequest, reply: FastifyReply): boolean => {
+  const isTokenValid = (req: FastifyRequest): boolean => {
     if (!workerToken) return true
     const header = req.headers['x-worker-token']
     const token = Array.isArray(header) ? header[0] : header
-    if (!token || !timingSafeEqualStr(token, workerToken)) {
+    return Boolean(token && timingSafeEqualStr(token, workerToken))
+  }
+
+  const checkAuth = (req: FastifyRequest, reply: FastifyReply): boolean => {
+    if (!isTokenValid(req)) {
       void reply.code(401).send({ error: 'Unauthorized' })
       return false
     }
     return true
   }
 
-  app.get('/health', async () => {
+  app.get('/health', async (req) => {
     const st = separator.getStatus()
     return {
       ok: st.modelReady,
@@ -69,6 +73,8 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
       model: st.model,
       modelReady: st.modelReady,
       sessionLoaded: st.sessionLoaded,
+      authRequired: Boolean(workerToken),
+      authOk: isTokenValid(req),
       busy: queue.pending > 0,
       queueSize: queue.size,
     }
