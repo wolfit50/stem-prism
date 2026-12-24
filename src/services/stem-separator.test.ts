@@ -1,18 +1,19 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { StemSeparator } from './stem-separator.js'
 import { AudioFeatureExtractor, mixStereoToMono } from '../dsp/audio-feature-extractor.js'
 import type { MonoStems, StereoPCM } from '../types.js'
 
 describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
-  it('多段滑窗 Overlap-Add 精确保持单位增益且无接缝失真', async () => {
+  it('多段滑窗 Overlap-Add 在首尾非零边界与重叠区均精确保持单位增益', async () => {
     const sampleRate = 22050
     const segLen = 4096
     const totalLen = 11_000 // 跨越 4 个 25% 重叠切片
     const left = new Float32Array(totalLen)
     const right = new Float32Array(totalLen)
+    // 使用 cos 确保 i=0 处为 1.0（非零），直接回归验证首尾边界不会被误衰减
     for (let i = 0; i < totalLen; i++) {
-      left[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate)
-      right[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate)
+      left[i] = Math.cos((2 * Math.PI * 440 * i) / sampleRate)
+      right[i] = Math.cos((2 * Math.PI * 440 * i) / sampleRate)
     }
 
     // 恒等分轨 Mock：把输入按固定比例分配给 4 条分轨（drums=0.4, bass=0.3, other=0.2, vocals=0.1）
@@ -20,6 +21,7 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     const separator = new StemSeparator({
       segmentSamples: segLen,
       overlap: 0.25,
+      idleReleaseMs: 0,
       customRunner: async (input, len) => {
         const out = new Float32Array(4 * 2 * len)
         for (let s = 0; s < 4; s++) {
@@ -40,7 +42,11 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     expect(progressMarks.length).toBeGreaterThanOrEqual(3)
     expect(progressMarks[progressMarks.length - 1]).toBe(1)
 
-    // 检查全曲（含重叠边界与末尾）重建误差 < 1e-5
+    // 明确校验首尾采样点未发生衰减
+    expect(Math.abs(stems.drums[0] - 0.4)).toBeLessThan(1e-5)
+    expect(Math.abs(stems.drums[totalLen - 1] - left[totalLen - 1] * 0.4)).toBeLessThan(1e-5)
+
+    // 检查全曲（含首尾与重叠边界）重建误差 < 1e-5
     let maxErr = 0
     for (let i = 0; i < totalLen; i++) {
       const expected = left[i]
@@ -53,6 +59,68 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
       )
     }
     expect(maxErr).toBeLessThan(1e-5)
+  })
+
+  it('新推理开始时会取消旧空闲释放定时器，不会在长推理中途调用 release', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveSecondChunk!: (v: Float32Array) => void
+      let callCount = 0
+      const segLen = 256
+      const separator = new StemSeparator({
+        segmentSamples: segLen,
+        idleReleaseMs: 50,
+        customRunner: async (_input, len) => {
+          callCount++
+          if (callCount === 1) return new Float32Array(4 * 2 * len)
+          return new Promise<Float32Array>((resolve) => {
+            resolveSecondChunk = resolve
+          })
+        },
+      })
+      const releaseSpy = vi.spyOn(separator, 'release')
+      const pcm: StereoPCM = {
+        left: new Float32Array(segLen),
+        right: new Float32Array(segLen),
+        sampleRate: 22050,
+      }
+
+      // 第一次推理完成，启动 50ms 空闲定时器
+      await separator.separateToMonoStems(pcm)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(releaseSpy).not.toHaveBeenCalled()
+
+      // 第 30ms 启动第二次长推理，超过原 50ms 截止点后仍不应触发 release
+      const secondPromise = separator.separateToMonoStems(pcm)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(releaseSpy).not.toHaveBeenCalled()
+
+      // 第二次推理完成后再空闲 50ms 才应触发 release
+      resolveSecondChunk(new Float32Array(4 * 2 * segLen))
+      await secondPromise
+      await vi.advanceTimersByTimeAsync(50)
+      expect(releaseSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('环境变量留空时回退到默认 overlap 与 idleReleaseMs', () => {
+    const prevOverlap = process.env.DEMUCS_OVERLAP
+    const prevIdle = process.env.DEMUCS_IDLE_RELEASE_MS
+    try {
+      process.env.DEMUCS_OVERLAP = ''
+      process.env.DEMUCS_IDLE_RELEASE_MS = '   '
+      const sep = new StemSeparator({ provider: 'cpu' })
+      const st = sep.getStatus()
+      expect(st.overlap).toBe(0.25)
+      expect(st.idleReleaseMs).toBe(120_000)
+    } finally {
+      if (prevOverlap === undefined) delete process.env.DEMUCS_OVERLAP
+      else process.env.DEMUCS_OVERLAP = prevOverlap
+      if (prevIdle === undefined) delete process.env.DEMUCS_IDLE_RELEASE_MS
+      else process.env.DEMUCS_IDLE_RELEASE_MS = prevIdle
+    }
   })
 
   it('analyzeWithStems 能从分离后的鼓/人声/贝斯轨精准提取各自特征', () => {

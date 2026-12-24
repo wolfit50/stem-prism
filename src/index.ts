@@ -1,8 +1,9 @@
 import 'dotenv/config'
 import { createApp } from './app.js'
 
-const host = process.env.HOST || '0.0.0.0'
-const port = Number(process.env.PORT || 3100)
+const host = process.env.HOST?.trim() || '0.0.0.0'
+const rawPort = process.env.PORT?.trim()
+const port = rawPort && Number.isFinite(Number(rawPort)) ? Number(rawPort) : 3100
 
 const { app, separator } = createApp()
 
@@ -10,10 +11,10 @@ let shuttingDown = false
 const shutdown = async (signal: string) => {
   if (shuttingDown) return
   shuttingDown = true
-  app.log.info(`Received ${signal}, releasing ONNX session and shutting down...`)
+  app.log.info(`Received ${signal}, closing HTTP server and releasing ONNX session...`)
   try {
-    await separator.release()
     await app.close()
+    await separator.release()
   } finally {
     process.exit(0)
   }

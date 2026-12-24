@@ -19,6 +19,12 @@ export interface AppOptions {
   analyzeFileOverride?: (filePath: string) => Promise<AnalysisResult>
 }
 
+function parsePositiveEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
 function timingSafeEqualStr(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
@@ -28,7 +34,8 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 
 export function createApp(options: AppOptions = {}): { app: FastifyInstance; separator: StemSeparator } {
   const workerToken = (options.workerToken ?? process.env.WORKER_TOKEN ?? '').trim()
-  const maxUploadMb = options.maxUploadMb ?? Number(process.env.MAX_UPLOAD_MB ?? 150)
+  const maxUploadMb = options.maxUploadMb ?? parsePositiveEnv(process.env.MAX_UPLOAD_MB, 150)
+  const maxUploadBytes = Math.max(1, Math.floor(maxUploadMb * 1024 * 1024))
   const separator = options.separator ?? new StemSeparator()
   const extractor = options.extractor ?? new AudioFeatureExtractor()
   const queue = new PQueue({ concurrency: 1 })
@@ -37,7 +44,7 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
 
   app.register(multipart, {
     limits: {
-      fileSize: maxUploadMb * 1024 * 1024,
+      fileSize: maxUploadBytes,
       files: 1,
     },
   })
@@ -70,6 +77,10 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
   app.post('/analyze', async (req, reply) => {
     if (!checkAuth(req, reply)) return
 
+    if (!req.isMultipart()) {
+      return reply.code(400).send({ error: 'Expected multipart/form-data' })
+    }
+
     const st = separator.getStatus()
     if (!st.modelReady && !options.analyzeFileOverride) {
       return reply.code(503).send({ error: `Model not ready: ${st.model}` })
@@ -77,6 +88,7 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
 
     const tmpFile = path.join(os.tmpdir(), `sp-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`)
     let hasFile = false
+    let truncated = false
 
     try {
       const parts = req.parts()
@@ -85,6 +97,9 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
           if (!hasFile) {
             hasFile = true
             await pipeline(part.file, fs.createWriteStream(tmpFile))
+            if (part.file.truncated) {
+              truncated = true
+            }
           } else {
             part.file.resume()
           }
@@ -93,6 +108,9 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
 
       if (!hasFile) {
         return reply.code(400).send({ error: 'Missing audio file field' })
+      }
+      if (truncated) {
+        return reply.code(413).send({ error: `Audio file exceeds ${maxUploadMb}MB limit` })
       }
 
       const result = await queue.add<AnalysisResult>(async () => {

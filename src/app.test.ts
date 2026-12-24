@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 import { createApp } from './app.js'
 import { StemSeparator } from './services/stem-separator.js'
@@ -74,6 +74,35 @@ describe('stem-prism HTTP API', () => {
     })
     expect(authed.statusCode).toBe(200)
     expect(authed.json().bpm).toBe(128)
+  })
+
+  it('POST /analyze 拒绝非 multipart 请求并返回 400', async () => {
+    ;({ app } = createApp())
+    const res = await app.inject({
+      method: 'POST',
+      url: '/analyze',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ hello: 'world' }),
+    })
+    expect(res.statusCode).toBe(400)
+  })
+
+  it('POST /analyze 在上传文件超过大小限制被截断时返回 413 且不进入分析', async () => {
+    const analyzeSpy = vi.fn()
+    ;({ app } = createApp({
+      maxUploadMb: 0.001, // ~1KB 限制
+      analyzeFileOverride: analyzeSpy,
+    }))
+
+    const { boundary, payload } = buildMultipartAudio('oversized.flac', Buffer.alloc(4096, 0x41))
+    const res = await app.inject({
+      method: 'POST',
+      url: '/analyze',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload,
+    })
+    expect(res.statusCode).toBe(413)
+    expect(analyzeSpy).not.toHaveBeenCalled()
   })
 
   it('POST /analyze 在模型缺失时返回 503 以便 Beat Journey 自动降级', async () => {

@@ -8,17 +8,28 @@ export const HTDEMUCS_SEGMENT_SAMPLES = 343_980
 /** 单段推理回调：输入 [1, 2, segLen] Planar Float32，输出 [1, 4, 2, segLen]（顺序：drums, bass, other, vocals） */
 export type ChunkRunner = (input: Float32Array, segmentSamples: number) => Promise<Float32Array>
 
+interface OrtTensorLike {
+  data: Float32Array
+  dispose?: () => void
+}
+
+interface OrtSessionOptions {
+  executionProviders?: string[]
+  enableMemPattern?: boolean
+  executionMode?: 'sequential' | 'parallel'
+}
+
 interface OrtSessionLike {
   inputNames: readonly string[]
   outputNames: readonly string[]
-  run(feeds: Record<string, unknown>): Promise<Record<string, { data: Float32Array }>>
+  run(feeds: Record<string, unknown>): Promise<Record<string, OrtTensorLike>>
   release(): Promise<void>
 }
 
 interface OrtModuleLike {
-  Tensor: new (type: 'float32', data: Float32Array, dims: number[]) => unknown
+  Tensor: new (type: 'float32', data: Float32Array, dims: number[]) => OrtTensorLike
   InferenceSession: {
-    create(modelPath: string, options?: { executionProviders?: string[] }): Promise<OrtSessionLike>
+    create(modelPath: string, options?: OrtSessionOptions): Promise<OrtSessionLike>
   }
 }
 
@@ -30,6 +41,12 @@ export interface StemSeparatorOptions {
   segmentSamples?: number
   /** 可选自定义推理器（用于单元测试，避免依赖 300MB ONNX 模型） */
   customRunner?: ChunkRunner
+}
+
+function parseFiniteEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : fallback
 }
 
 export function resolveExecutionProviders(choice: ExecutionProviderChoice, platform = process.platform): string[] {
@@ -45,9 +62,9 @@ export function resolveExecutionProviders(choice: ExecutionProviderChoice, platf
 
 /**
  * HTDemucs ONNX 4 分轨推理引擎：
- * - 7.8s 滑窗 Overlap-Add（线性互补淡入淡出 + 权重归一化，零接缝爆音）
- * - 每段返回立刻下混为单声道累加，避免保留立体声 4 轨翻倍内存
- * - 空闲超时自动释放 ONNX Session / 显存
+ * - 7.8s 滑窗 Overlap-Add（首尾不淡出、重叠区余弦互补窗 + 权重归一化，全曲精确单位增益）
+ * - 每段返回立刻下混为单声道累加并释放原生 Tensor，避免显存/内存堆积
+ * - 空闲超时自动释放 ONNX Session / 显存（新任务进入时自动取消旧定时器）
  */
 export class StemSeparator {
   private readonly modelPath: string
@@ -62,12 +79,18 @@ export class StemSeparator {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: StemSeparatorOptions = {}) {
-    this.modelPath = path.resolve(options.modelPath ?? process.env.DEMUCS_MODEL_PATH ?? './models/htdemucs-dml.onnx')
-    const rawProvider = (options.provider ?? (process.env.DEMUCS_EXECUTION_PROVIDER as ExecutionProviderChoice) ?? 'auto')
+    const rawModelPath = options.modelPath?.trim() || process.env.DEMUCS_MODEL_PATH?.trim() || './models/htdemucs-dml.onnx'
+    this.modelPath = path.resolve(rawModelPath)
+    const rawProvider = (
+      options.provider ??
+      (process.env.DEMUCS_EXECUTION_PROVIDER?.trim() as ExecutionProviderChoice | undefined) ??
+      'auto'
+    )
     this.providers = resolveExecutionProviders(rawProvider)
-    const rawOverlap = options.overlap ?? Number(process.env.DEMUCS_OVERLAP ?? 0.25)
+    const rawOverlap = options.overlap ?? parseFiniteEnv(process.env.DEMUCS_OVERLAP, 0.25)
     this.overlap = Math.min(0.5, Math.max(0.1, Number.isFinite(rawOverlap) ? rawOverlap : 0.25))
-    this.idleReleaseMs = options.idleReleaseMs ?? Number(process.env.DEMUCS_IDLE_RELEASE_MS ?? 120_000)
+    const rawIdleMs = options.idleReleaseMs ?? parseFiniteEnv(process.env.DEMUCS_IDLE_RELEASE_MS, 120_000)
+    this.idleReleaseMs = Math.max(0, Number.isFinite(rawIdleMs) ? rawIdleMs : 120_000)
     this.segmentSamples = options.segmentSamples ?? HTDEMUCS_SEGMENT_SAMPLES
     this.customRunner = options.customRunner
   }
@@ -81,12 +104,21 @@ export class StemSeparator {
       provider: this.providers[0],
       providers: this.providers,
       sessionLoaded: Boolean(this.session),
+      overlap: this.overlap,
+      idleReleaseMs: this.idleReleaseMs,
+    }
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
     }
   }
 
   private scheduleIdleRelease(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer)
-    if (this.idleReleaseMs <= 0 || this.customRunner) return
+    this.clearIdleTimer()
+    if (this.idleReleaseMs <= 0) return
     this.idleTimer = setTimeout(() => {
       void this.release()
     }, this.idleReleaseMs)
@@ -94,10 +126,7 @@ export class StemSeparator {
   }
 
   async release(): Promise<void> {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer)
-      this.idleTimer = null
-    }
+    this.clearIdleTimer()
     if (this.session) {
       const s = this.session
       this.session = null
@@ -117,27 +146,45 @@ export class StemSeparator {
       }
     }
     if (!this.session) {
-      this.session = await this.ortModule.InferenceSession.create(this.modelPath, {
+      const sessionOptions: OrtSessionOptions = {
         executionProviders: this.providers,
-      })
+      }
+      // DirectML 在复杂图上需关闭 memPattern 并采用串行执行以保证显存稳定
+      if (this.providers[0] === 'dml') {
+        sessionOptions.enableMemPattern = false
+        sessionOptions.executionMode = 'sequential'
+      }
+      this.session = await this.ortModule.InferenceSession.create(this.modelPath, sessionOptions)
     }
     return { ort: this.ortModule, session: this.session }
   }
 
-  private async runChunk(input: Float32Array): Promise<Float32Array> {
+  private async runChunk(input: Float32Array): Promise<{ data: Float32Array; dispose: () => void }> {
     if (this.customRunner) {
-      return this.customRunner(input, this.segmentSamples)
+      const data = await this.customRunner(input, this.segmentSamples)
+      return { data, dispose: () => {} }
     }
     const { ort, session } = await this.ensureSession()
     const inputName = session.inputNames[0]
     const outputName = session.outputNames[0]
-    const tensor = new ort.Tensor('float32', input, [1, 2, this.segmentSamples])
-    const results = await session.run({ [inputName]: tensor })
-    const out = results[outputName]?.data
-    if (!out || out.length < 4 * 2 * this.segmentSamples) {
-      throw new Error(`Unexpected HTDemucs output shape (expected >= ${4 * 2 * this.segmentSamples} floats, got ${out?.length ?? 0})`)
+    const inputTensor = new ort.Tensor('float32', input, [1, 2, this.segmentSamples])
+    try {
+      const results = await session.run({ [inputName]: inputTensor })
+      const outTensor = results[outputName]
+      const out = outTensor?.data
+      if (!out || out.length < 4 * 2 * this.segmentSamples) {
+        outTensor?.dispose?.()
+        throw new Error(`Unexpected HTDemucs output shape (expected >= ${4 * 2 * this.segmentSamples} floats, got ${out?.length ?? 0})`)
+      }
+      return {
+        data: out,
+        dispose: () => {
+          outTensor.dispose?.()
+        },
+      }
+    } finally {
+      inputTensor.dispose?.()
     }
-    return out
   }
 
   /**
@@ -147,6 +194,9 @@ export class StemSeparator {
     stereo: StereoPCM,
     onProgress?: (ratio: number) => void,
   ): Promise<MonoStems> {
+    // 进入推理前立即取消可能挂起的空闲释放定时器，防止推理中途销毁 Session
+    this.clearIdleTimer()
+
     const totalSamples = Math.min(stereo.left.length, stereo.right.length)
     const segLen = this.segmentSamples
     const drums = new Float32Array(totalSamples)
@@ -155,6 +205,7 @@ export class StemSeparator {
     const vocals = new Float32Array(totalSamples)
 
     if (totalSamples === 0) {
+      this.scheduleIdleRelease()
       return { drums, bass, other, vocals, sampleRate: stereo.sampleRate }
     }
 
@@ -162,13 +213,10 @@ export class StemSeparator {
     const stride = Math.max(1, Math.floor(segLen * (1 - this.overlap)))
     const fadeLen = Math.min(segLen >> 1, segLen - stride)
 
-    // 预计算段内淡入淡出窗（非重叠区为 1，重叠区采用余弦平方窗保证平滑衔接）
-    const win = new Float32Array(segLen)
-    win.fill(1)
+    // 预计算余弦平方淡入窗（fadeIn[i] + fadeIn[fadeLen - 1 - i] === 1）
+    const fadeIn = new Float32Array(fadeLen)
     for (let i = 0; i < fadeLen; i++) {
-      const w = 0.5 - 0.5 * Math.cos((Math.PI * (i + 0.5)) / fadeLen)
-      win[i] = w
-      win[segLen - 1 - i] = w
+      fadeIn[i] = 0.5 - 0.5 * Math.cos((Math.PI * (i + 0.5)) / fadeLen)
     }
 
     const starts: number[] = []
@@ -185,22 +233,32 @@ export class StemSeparator {
       for (let idx = 0; idx < starts.length; idx++) {
         const start = starts[idx]
         const validLen = Math.min(segLen, totalSamples - start)
+        const hasPrev = idx > 0
+        const hasNext = idx < starts.length - 1
 
         chunkInput.fill(0)
         chunkInput.set(stereo.left.subarray(start, start + validLen), 0)
         chunkInput.set(stereo.right.subarray(start, start + validLen), segLen)
 
-        const out = await this.runChunk(chunkInput)
-
-        for (let i = 0; i < validLen; i++) {
-          const w = starts.length === 1 ? 1 : win[i]
-          const dst = start + i
-          weightSum[dst] += w
-          for (let stemIdx = 0; stemIdx < 4; stemIdx++) {
-            const base = stemIdx * stemStride
-            const monoVal = (out[base + i] + out[base + segLen + i]) * 0.5
-            stemTargets[stemIdx][dst] += monoVal * w
+        const { data: out, dispose } = await this.runChunk(chunkInput)
+        try {
+          for (let i = 0; i < validLen; i++) {
+            let w = 1
+            if (hasPrev && i < fadeLen) {
+              w = fadeIn[i]
+            } else if (hasNext && i >= segLen - fadeLen) {
+              w = fadeIn[segLen - 1 - i]
+            }
+            const dst = start + i
+            weightSum[dst] += w
+            for (let stemIdx = 0; stemIdx < 4; stemIdx++) {
+              const base = stemIdx * stemStride
+              const monoVal = (out[base + i] + out[base + segLen + i]) * 0.5
+              stemTargets[stemIdx][dst] += monoVal * w
+            }
           }
+        } finally {
+          dispose()
         }
 
         onProgress?.((idx + 1) / starts.length)

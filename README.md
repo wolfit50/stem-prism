@@ -38,6 +38,7 @@ pnpm start
     "provider": "dml",
     "model": "htdemucs-dml.onnx",
     "modelReady": true,
+    "sessionLoaded": false,
     "busy": false,
     "queueSize": 0
   }
