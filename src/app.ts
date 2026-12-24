@@ -1,0 +1,117 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify'
+import multipart from '@fastify/multipart'
+import PQueue from 'p-queue'
+import { AudioFeatureExtractor, mixStereoToMono } from './dsp/audio-feature-extractor.js'
+import { StemSeparator } from './services/stem-separator.js'
+import type { AnalysisResult } from './types.js'
+
+export interface AppOptions {
+  workerToken?: string
+  maxUploadMb?: number
+  separator?: StemSeparator
+  extractor?: AudioFeatureExtractor
+  /** 可选自定义解码函数（用于 HTTP 集成测试） */
+  analyzeFileOverride?: (filePath: string) => Promise<AnalysisResult>
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.length !== bufB.length) return false
+  return crypto.timingSafeEqual(bufA, bufB)
+}
+
+export function createApp(options: AppOptions = {}): { app: FastifyInstance; separator: StemSeparator } {
+  const workerToken = (options.workerToken ?? process.env.WORKER_TOKEN ?? '').trim()
+  const maxUploadMb = options.maxUploadMb ?? Number(process.env.MAX_UPLOAD_MB ?? 150)
+  const separator = options.separator ?? new StemSeparator()
+  const extractor = options.extractor ?? new AudioFeatureExtractor()
+  const queue = new PQueue({ concurrency: 1 })
+
+  const app = Fastify({ logger: true })
+
+  app.register(multipart, {
+    limits: {
+      fileSize: maxUploadMb * 1024 * 1024,
+      files: 1,
+    },
+  })
+
+  const checkAuth = (req: FastifyRequest, reply: FastifyReply): boolean => {
+    if (!workerToken) return true
+    const header = req.headers['x-worker-token']
+    const token = Array.isArray(header) ? header[0] : header
+    if (!token || !timingSafeEqualStr(token, workerToken)) {
+      void reply.code(401).send({ error: 'Unauthorized' })
+      return false
+    }
+    return true
+  }
+
+  app.get('/health', async () => {
+    const st = separator.getStatus()
+    return {
+      ok: st.modelReady,
+      engine: 'demucs-onnx-v1',
+      provider: st.provider,
+      model: st.model,
+      modelReady: st.modelReady,
+      sessionLoaded: st.sessionLoaded,
+      busy: queue.pending > 0,
+      queueSize: queue.size,
+    }
+  })
+
+  app.post('/analyze', async (req, reply) => {
+    if (!checkAuth(req, reply)) return
+
+    const st = separator.getStatus()
+    if (!st.modelReady && !options.analyzeFileOverride) {
+      return reply.code(503).send({ error: `Model not ready: ${st.model}` })
+    }
+
+    const tmpFile = path.join(os.tmpdir(), `sp-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    let hasFile = false
+
+    try {
+      const parts = req.parts()
+      for await (const part of parts) {
+        if (part.type === 'file') {
+          if (!hasFile) {
+            hasFile = true
+            await pipeline(part.file, fs.createWriteStream(tmpFile))
+          } else {
+            part.file.resume()
+          }
+        }
+      }
+
+      if (!hasFile) {
+        return reply.code(400).send({ error: 'Missing audio file field' })
+      }
+
+      const result = await queue.add<AnalysisResult>(async () => {
+        if (options.analyzeFileOverride) {
+          return options.analyzeFileOverride(tmpFile)
+        }
+        const stereo = await extractor.decodeToStereoPCM(tmpFile, 44100)
+        const mixMono = mixStereoToMono(stereo)
+        const stems = await separator.separateToMonoStems(stereo)
+        return extractor.analyzeWithStems(stems, mixMono)
+      })
+
+      return reply.code(200).send(result)
+    } finally {
+      if (hasFile) {
+        fs.rm(tmpFile, { force: true }, () => {})
+      }
+    }
+  })
+
+  return { app, separator }
+}
