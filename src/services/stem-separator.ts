@@ -68,11 +68,12 @@ export function resolveExecutionProviders(choice: ExecutionProviderChoice, platf
  */
 export class StemSeparator {
   private readonly modelPath: string
-  private readonly providers: string[]
+  private providers: string[]
   private readonly overlap: number
   private readonly idleReleaseMs: number
   private readonly segmentSamples: number
   private readonly customRunner?: ChunkRunner
+  private fallbackReason: string | null = null
 
   private ortModule: OrtModuleLike | null = null
   private session: OrtSessionLike | null = null
@@ -106,6 +107,7 @@ export class StemSeparator {
       sessionLoaded: Boolean(this.session),
       overlap: this.overlap,
       idleReleaseMs: this.idleReleaseMs,
+      ...(this.fallbackReason ? { fallbackReason: this.fallbackReason } : {}),
     }
   }
 
@@ -159,32 +161,60 @@ export class StemSeparator {
     return { ort: this.ortModule, session: this.session }
   }
 
+  /**
+   * 抽样校验分轨输出数值合法性：正常 [-1, 1] 归一化音频经 HTDemucs 分轨后峰值通常 < 3.0，
+   * 若硬件加速后端（如部分 DirectML 驱动）产生 NaN/Infinity 或幅值爆炸（> 10.0），立即判定为异常。
+   */
+  private isOutputNumericallySane(data: Float32Array): boolean {
+    const step = Math.max(1, Math.floor(data.length / 4096))
+    for (let i = 0; i < data.length; i += step) {
+      const v = data[i]
+      if (!Number.isFinite(v) || Math.abs(v) > 10.0) {
+        return false
+      }
+    }
+    return true
+  }
+
   private async runChunk(input: Float32Array): Promise<{ data: Float32Array; dispose: () => void }> {
     if (this.customRunner) {
       const data = await this.customRunner(input, this.segmentSamples)
       return { data, dispose: () => {} }
     }
-    const { ort, session } = await this.ensureSession()
-    const inputName = session.inputNames[0]
-    const outputName = session.outputNames[0]
-    const inputTensor = new ort.Tensor('float32', input, [1, 2, this.segmentSamples])
-    try {
-      const results = await session.run({ [inputName]: inputTensor })
-      const outTensor = results[outputName]
-      const out = outTensor?.data
-      if (!out || out.length < 4 * 2 * this.segmentSamples) {
-        outTensor?.dispose?.()
-        throw new Error(`Unexpected HTDemucs output shape (expected >= ${4 * 2 * this.segmentSamples} floats, got ${out?.length ?? 0})`)
+    const executeOnce = async (): Promise<{ data: Float32Array; dispose: () => void }> => {
+      const { ort, session } = await this.ensureSession()
+      const inputName = session.inputNames[0]
+      const outputName = session.outputNames[0]
+      const inputTensor = new ort.Tensor('float32', input, [1, 2, this.segmentSamples])
+      try {
+        const results = await session.run({ [inputName]: inputTensor })
+        const outTensor = results[outputName]
+        const out = outTensor?.data
+        if (!out || out.length < 4 * 2 * this.segmentSamples) {
+          outTensor?.dispose?.()
+          throw new Error(`Unexpected HTDemucs output shape (expected >= ${4 * 2 * this.segmentSamples} floats, got ${out?.length ?? 0})`)
+        }
+        return {
+          data: out,
+          dispose: () => {
+            outTensor.dispose?.()
+          },
+        }
+      } finally {
+        inputTensor.dispose?.()
       }
-      return {
-        data: out,
-        dispose: () => {
-          outTensor.dispose?.()
-        },
-      }
-    } finally {
-      inputTensor.dispose?.()
     }
+
+    const first = await executeOnce()
+    if (this.providers[0] !== 'cpu' && !this.isOutputNumericallySane(first.data)) {
+      const brokenProvider = this.providers[0]
+      first.dispose()
+      await this.release()
+      this.providers = ['cpu']
+      this.fallbackReason = `${brokenProvider} numerical overflow detected; switched to cpu`
+      return executeOnce()
+    }
+    return first
   }
 
   /**

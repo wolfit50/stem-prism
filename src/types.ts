@@ -6,6 +6,15 @@ export interface Segment {
   endTime: number
 }
 
+export interface VocalNote {
+  /** 人声延音起音时刻（秒） */
+  time: number
+  /** 连续稳定发声持续时长（秒） */
+  duration: number
+  /** 归一化人声对数基频（0~1，对应 85Hz~1000Hz） */
+  pitch: number
+}
+
 /**
  * 与 Beat Journey (@beat-journey/shared) 严格对齐的音频分析结果契约
  */
@@ -25,6 +34,7 @@ export interface AnalysisResult {
   melodyOnsets?: number[]
   pitchCentroids?: number[]
   lowEnergyCurve?: number[]
+  vocalNotes?: VocalNote[]
 }
 
 export interface StereoPCM {

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { AnalysisResult, MonoStems, Segment, SegmentType, StereoPCM } from '../types.js'
+import { extractVocalNotes } from './vocal-pitch-tracker.js'
 
 export function quantileSorted(sorted: ArrayLike<number>, q: number): number {
   if (sorted.length === 0) return 0
@@ -241,6 +242,7 @@ export class AudioFeatureExtractor {
     })
     const melodyOnsets = this.mergeVocalAndOtherOnsets(vocalOnsets, otherOnsets, vocalSpectral)
     const pitchCentroids = this.blendPitchCentroids(vocalSpectral, otherSpectral)
+    const vocalNotes = extractVocalNotes(stems.vocals, sampleRate)
 
     // 4. 贝斯轨：干净低频能量曲线
     const lowEnergyCurve = this.computeEnergyCurve(stems.bass, sampleRate, 0.5)
@@ -268,6 +270,7 @@ export class AudioFeatureExtractor {
       melodyOnsets,
       pitchCentroids,
       lowEnergyCurve,
+      vocalNotes,
     }
   }
 

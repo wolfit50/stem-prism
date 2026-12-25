@@ -172,4 +172,22 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     expect((result.lowEnergyCurve ?? []).length).toBeGreaterThanOrEqual(15)
     expect(result.spectralFlux).toEqual([])
   })
+
+  it('硬件加速后端出现数值溢出或 NaN 时能被数值健康自检识别', () => {
+    const sep = new StemSeparator({ provider: 'dml' })
+    const saneCheck = (sep as unknown as { isOutputNumericallySane(d: Float32Array): boolean })
+      .isOutputNumericallySane.bind(sep)
+
+    const valid = new Float32Array(8192)
+    valid.fill(0.42)
+    expect(saneCheck(valid)).toBe(true)
+
+    const overflow = new Float32Array(8192)
+    overflow.fill(25000)
+    expect(saneCheck(overflow)).toBe(false)
+
+    const nanBuf = new Float32Array(8192)
+    nanBuf[0] = Number.NaN
+    expect(saneCheck(nanBuf)).toBe(false)
+  })
 })
