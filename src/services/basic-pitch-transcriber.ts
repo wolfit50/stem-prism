@@ -340,28 +340,37 @@ export class BasicPitchTranscriber {
       this.ortModule = (await import('onnxruntime-node')) as unknown as OrtModuleLike
     }
     if (!this.session) {
-      this.session = await this.ortModule.InferenceSession.create(this.modelPath, {
+      const created = await this.ortModule.InferenceSession.create(this.modelPath, {
         executionProviders: ['cpu'],
       })
-      // 优先绑定官方 TensorFlow -> ONNX 导出名，其他导出版本按 shape[2] === 88 自动兜底
-      const names = this.session.outputNames
-      if (names.includes('StatefulPartitionedCall:1') && names.includes('StatefulPartitionedCall:2')) {
-        this.noteOutName = 'StatefulPartitionedCall:1'
-        this.onsetOutName = 'StatefulPartitionedCall:2'
-        this.outputsVerified = true
-      } else {
-        const key88Outputs: string[] = []
-        for (const meta of this.session.outputMetadata ?? []) {
-          if (meta.shape?.[2] === BASIC_PITCH_NUM_KEYS) {
-            key88Outputs.push(meta.name)
+      try {
+        // 优先绑定官方 TensorFlow -> ONNX 导出名，其他导出版本按 shape[2] === 88 自动兜底
+        const names = created.outputNames
+        if (names.includes('StatefulPartitionedCall:1') && names.includes('StatefulPartitionedCall:2')) {
+          this.noteOutName = 'StatefulPartitionedCall:1'
+          this.onsetOutName = 'StatefulPartitionedCall:2'
+          this.outputsVerified = true
+        } else {
+          const key88Outputs: string[] = []
+          for (const meta of created.outputMetadata ?? []) {
+            if (meta.shape?.[2] === BASIC_PITCH_NUM_KEYS) {
+              key88Outputs.push(meta.name)
+            }
           }
+          if (key88Outputs.length < 2) {
+            throw new Error(`Unexpected Basic Pitch ONNX outputs: ${names.join(', ')}`)
+          }
+          this.noteOutName = key88Outputs[0]
+          this.onsetOutName = key88Outputs[1]
+          this.outputsVerified = false
         }
-        if (key88Outputs.length < 2) {
-          throw new Error(`Unexpected Basic Pitch ONNX outputs: ${names.join(', ')}`)
-        }
-        this.noteOutName = key88Outputs[0]
-        this.onsetOutName = key88Outputs[1]
+        this.session = created
+      } catch (err) {
+        await created.release().catch(() => {})
+        this.noteOutName = null
+        this.onsetOutName = null
         this.outputsVerified = false
+        throw err
       }
     }
     return { ort: this.ortModule, session: this.session }
@@ -392,7 +401,7 @@ export class BasicPitchTranscriber {
         windowBuf.fill(0)
         const avail = Math.min(BASIC_PITCH_WINDOW_SAMPLES, padded.length - start)
         windowBuf.set(padded.subarray(start, start + avail), 0)
-        const out = await this.customRunner(windowBuf)
+        const out = await this.customRunner(windowBuf.slice())
         frameChunks.push(out.frames)
         onsetChunks.push(out.onsets)
       }
