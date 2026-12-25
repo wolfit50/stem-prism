@@ -15,6 +15,19 @@ export interface VocalNote {
   pitch: number
 }
 
+export interface OtherNote {
+  /** 乐器音符起音时刻（秒） */
+  time: number
+  /** 乐器音符持续时长（秒） */
+  duration: number
+  /** MIDI 音高编号（40~96，对应 E2~C7） */
+  midi: number
+  /** 置信度 / 相对力度（0~1） */
+  velocity: number
+  /** 同拍是否伴随有效和弦音（距主音 >= 3 半音且置信度达标） */
+  chord?: boolean
+}
+
 /**
  * 与 Beat Journey (@beat-journey/shared) 严格对齐的音频分析结果契约
  */
@@ -35,6 +48,7 @@ export interface AnalysisResult {
   pitchCentroids?: number[]
   lowEnergyCurve?: number[]
   vocalNotes?: VocalNote[]
+  otherNotes?: OtherNote[]
 }
 
 export interface StereoPCM {

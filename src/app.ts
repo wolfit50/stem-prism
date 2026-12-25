@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply }
 import multipart from '@fastify/multipart'
 import PQueue from 'p-queue'
 import { AudioFeatureExtractor, mixStereoToMono } from './dsp/audio-feature-extractor.js'
+import { BasicPitchTranscriber } from './services/basic-pitch-transcriber.js'
 import { StemSeparator } from './services/stem-separator.js'
 import type { AnalysisResult } from './types.js'
 
@@ -15,6 +16,7 @@ export interface AppOptions {
   maxUploadMb?: number
   separator?: StemSeparator
   extractor?: AudioFeatureExtractor
+  basicPitch?: BasicPitchTranscriber
   /** 可选自定义解码函数（用于 HTTP 集成测试） */
   analyzeFileOverride?: (filePath: string) => Promise<AnalysisResult>
 }
@@ -32,12 +34,17 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB)
 }
 
-export function createApp(options: AppOptions = {}): { app: FastifyInstance; separator: StemSeparator } {
+export function createApp(options: AppOptions = {}): {
+  app: FastifyInstance
+  separator: StemSeparator
+  basicPitch: BasicPitchTranscriber
+} {
   const workerToken = (options.workerToken ?? process.env.WORKER_TOKEN ?? '').trim()
   const maxUploadMb = options.maxUploadMb ?? parsePositiveEnv(process.env.MAX_UPLOAD_MB, 150)
   const maxUploadBytes = Math.max(1, Math.floor(maxUploadMb * 1024 * 1024))
   const separator = options.separator ?? new StemSeparator()
   const extractor = options.extractor ?? new AudioFeatureExtractor()
+  const basicPitch = options.basicPitch ?? new BasicPitchTranscriber()
   const queue = new PQueue({ concurrency: 1 })
 
   const app = Fastify({ logger: true })
@@ -66,12 +73,14 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
 
   app.get('/health', async (req) => {
     const st = separator.getStatus()
+    const bp = basicPitch.getStatus()
     return {
       ok: st.modelReady,
       engine: 'demucs-onnx-v1',
       provider: st.provider,
       model: st.model,
       modelReady: st.modelReady,
+      basicPitchReady: bp.ready,
       sessionLoaded: st.sessionLoaded,
       authRequired: Boolean(workerToken),
       authOk: isTokenValid(req),
@@ -126,7 +135,18 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
         const stereo = await extractor.decodeToStereoPCM(tmpFile, 44100)
         const mixMono = mixStereoToMono(stereo)
         const stems = await separator.separateToMonoStems(stereo)
-        return extractor.analyzeWithStems(stems, mixMono)
+        const analysis = extractor.analyzeWithStems(stems, mixMono)
+        if (basicPitch.isReady()) {
+          try {
+            const otherNotes = await basicPitch.transcribe(stems.other, stems.sampleRate)
+            if (otherNotes.length > 0) {
+              analysis.otherNotes = otherNotes
+            }
+          } catch (err) {
+            app.log.warn({ err }, 'Basic Pitch transcription failed, continuing without otherNotes')
+          }
+        }
+        return analysis
       })
 
       return reply.code(200).send(result)
@@ -137,5 +157,5 @@ export function createApp(options: AppOptions = {}): { app: FastifyInstance; sep
     }
   })
 
-  return { app, separator }
+  return { app, separator, basicPitch }
 }

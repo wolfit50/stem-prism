@@ -10,8 +10,9 @@
 - Node.js `>= 22.12.0`
 - 系统 `PATH` 中可用的 `ffmpeg`（或通过 `.env` 的 `FFMPEG_PATH` 指定）
 - 准备单文件 4 轨 HTDemucs ONNX 模型并放入 `models/htdemucs-dml.onnx`（模型不进 Git）：
-  - Windows DirectML（AMD / NVIDIA / Intel）推荐：`ferrite-stems/htdemucs-onnx-dml`
+  - Windows WebGPU / DirectML（AMD / NVIDIA / Intel）推荐：`ferrite-stems/htdemucs-onnx-dml`
   - 跨平台通用：`StemSplitio/htdemucs-onnx`（标准 316 MB 或 fp16 权重版 166 MB）
+- **可选增强（强烈推荐）**：下载 Spotify Basic Pitch 官方轻量 ONNX 模型（仅 225 KB，Apache-2.0，[spotify/basic-pitch `nmp.onnx`](https://github.com/spotify/basic-pitch/blob/main/basic_pitch/saved_models/icassp_2022/nmp.onnx)）并放至 `models/basic-pitch.onnx`，自动对 `other` 轨进行 88 键复音 MIDI 转录，输出 `otherNotes` 供 4K / 跑酷 / 冲刺使用（缺失时静默跳过）。
 
 ### 2. 安装与启动
 
@@ -52,6 +53,7 @@ pnpm service:uninstall # 停止服务并注销计划任务
     "provider": "webgpu",
     "model": "htdemucs-dml.onnx",
     "modelReady": true,
+    "basicPitchReady": true,
     "sessionLoaded": false,
     "busy": false,
     "queueSize": 0
