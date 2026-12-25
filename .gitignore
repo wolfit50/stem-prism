@@ -3,5 +3,6 @@ dist/
 .env
 models/*.onnx
 models/*.onnx.data
+logs/
 *.log
 .DS_Store

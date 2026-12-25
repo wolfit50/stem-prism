@@ -10,6 +10,13 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "service:install": "node scripts/service-task.mjs install",
+    "service:uninstall": "node scripts/service-task.mjs uninstall",
+    "service:start": "node scripts/service-task.mjs start",
+    "service:stop": "node scripts/service-task.mjs stop",
+    "service:restart": "node scripts/service-task.mjs restart",
+    "service:status": "node scripts/service-task.mjs status",
+    "service:logs": "node scripts/service-task.mjs logs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

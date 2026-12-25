@@ -28,14 +28,28 @@ pnpm build
 pnpm start
 ```
 
-### 3. 接口说明
+### 3. Windows 后台常驻服务（推荐：任务计划程序）
+
+Windows 下建议使用系统自带任务计划程序在**用户交互会话（Session 1）**中静默常驻，既无命令行黑框，又避免 Windows 系统服务 Session 0 隔离导致 WebGPU / DX12 独显不可用：
+
+```bash
+pnpm build
+pnpm service:install   # 注册开机登录自动静默运行并立即启动（任务名 StemPrismWorker）
+pnpm service:status    # 查看任务状态、PID 与 /health 探活
+pnpm service:logs      # 查看最近运行日志（logs/stem-prism.log，>10MB 自动轮转）
+pnpm service:restart   # 重启后台服务
+pnpm service:stop      # 停止后台服务
+pnpm service:uninstall # 停止服务并注销计划任务
+```
+
+### 4. 接口说明
 
 - **`GET /health`**：探活与运行状态
   ```json
   {
     "ok": true,
     "engine": "demucs-onnx-v1",
-    "provider": "dml",
+    "provider": "webgpu",
     "model": "htdemucs-dml.onnx",
     "modelReady": true,
     "sessionLoaded": false,
@@ -51,6 +65,6 @@ pnpm start
     -F "file=@song.flac"
   ```
 
-## 典型硬件表现（3.5 分钟歌曲）
-- **Windows + AMD RX 5700（DirectML `dml`）**：约 **10~15 秒**，峰值显存 ~2 GB（空闲 2 分钟自动释放）
-- **Linux 多核 AVX2 CPU（`cpu`）**：约 **25~50 秒**
+## 典型硬件表现（4.5 分钟 / 3 分钟歌曲）
+- **Windows + AMD RX 5700（WebGPU `webgpu`，`overlap=0.12`~`0.25`）**：4.5 分钟约 **23~28 秒**、3 分钟约 **15~18 秒**，与 CPU 误差 `RMSE = 0.000001`，峰值显存 ~2 GB（空闲 2 分钟自动释放）
+- **多核 CPU（`cpu`）**：4.5 分钟约 **67 秒**、3 分钟约 **45 秒**（若硬件加速后端发生数值溢出会自动无缝降级至 CPU）
