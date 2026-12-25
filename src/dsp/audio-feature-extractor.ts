@@ -208,15 +208,21 @@ export class AudioFeatureExtractor {
     const energyCurve = this.computeEnergyCurve(mixMono, sampleRate, 0.5)
     const segments = this.detectSegments(energyCurve)
 
-    // 2. 鼓组轨：无串扰底鼓 + 军鼓/踩镲切分
+    // 2. 鼓组轨：无串扰底鼓 + 调优军鼓（800-4500Hz 中高频爆发 + 底鼓锤头串扰抑制）
     const kickOnsets = this.detectKickOnsets(stems.drums, sampleRate)
     const drumSpectral = this.extractSpectralFeatures(stems.drums, sampleRate)
-    const snareOnsets = this.pickAdaptivePeaks(drumSpectral.snareFlux, drumSpectral.sampleRate, drumSpectral.hopSize, {
-      windowSize: 16,
-      localMultiplier: 1.75,
-      globalMultiplier: 0.45,
-      minIntervalSec: 0.12,
-    })
+    const rawSnareOnsets = this.pickAdaptivePeaks(
+      drumSpectral.snareFlux,
+      drumSpectral.sampleRate,
+      drumSpectral.hopSize,
+      {
+        windowSize: 16,
+        localMultiplier: 1.45,
+        globalMultiplier: 0.30,
+        minIntervalSec: 0.16,
+      },
+    )
+    const snareOnsets = this.filterSnareOnsetsAgainstKicks(rawSnareOnsets, kickOnsets, drumSpectral)
 
     // 3. 人声轨为主、伴奏轨补齐无人声区间的旋律起音与谱质心
     const vocalSpectral = this.extractSpectralFeatures(stems.vocals, sampleRate)
@@ -263,6 +269,81 @@ export class AudioFeatureExtractor {
       pitchCentroids,
       lowEnergyCurve,
     }
+  }
+
+  /**
+   * 过滤与底鼓高度重合的锤头高频串扰：
+   * 以非底鼓重合军鼓的中位谱通量为自校准基准，仅保留真实「底鼓 + 军鼓齐奏」的高爆发峰值
+   */
+  private filterSnareOnsetsAgainstKicks(
+    rawSnareOnsets: number[],
+    kickOnsets: number[],
+    drumSpectral: SpectralFeatures,
+  ): number[] {
+    if (rawSnareOnsets.length === 0 || kickOnsets.length === 0) return rawSnareOnsets
+    const { snareFlux, sampleRate, hopSize } = drumSpectral
+    if (snareFlux.length === 0) return rawSnareOnsets
+
+    const frameSec = hopSize / sampleRate
+    // 低通底鼓检测存在约 15~35ms 群延迟，使用 45ms 窗口对齐底鼓与军鼓帧
+    const syncWindowSec = 0.045
+    const windowSize = 16
+    const syncBoostRatio = 2.2
+
+    const peakFluxAt = (t: number): { peakVal: number; burstVal: number; localMean: number } => {
+      const center = Math.min(snareFlux.length - 1, Math.max(0, Math.round(t / frameSec)))
+      const prev = snareFlux[Math.max(0, center - 1)]
+      const cur = snareFlux[center]
+      const next = snareFlux[Math.min(snareFlux.length - 1, center + 1)]
+      const peakVal = Math.max(prev, cur, next)
+      // 3 帧累计攻击通量，消除瞬态落点相对 FFT hop 的相位分裂误差
+      const burstVal = prev + cur + next
+      const start = Math.max(0, center - windowSize)
+      const end = Math.min(snareFlux.length, center + windowSize)
+      let localSum = 0
+      for (let j = start; j < end; j++) localSum += snareFlux[j]
+      const localMean = end > start ? localSum / (end - start) : 0
+      return { peakVal, burstVal, localMean }
+    }
+
+    const candidates: Array<{
+      time: number
+      nearKick: boolean
+      peakVal: number
+      burstVal: number
+      localMean: number
+    }> = []
+    const nonKickBursts: number[] = []
+    let kickIdx = 0
+
+    for (const t of rawSnareOnsets) {
+      while (kickIdx < kickOnsets.length && kickOnsets[kickIdx] < t - syncWindowSec) {
+        kickIdx++
+      }
+      const nearKick =
+        kickIdx < kickOnsets.length && Math.abs(kickOnsets[kickIdx] - t) <= syncWindowSec
+      const { peakVal, burstVal, localMean } = peakFluxAt(t)
+      candidates.push({ time: t, nearKick, peakVal, burstVal, localMean })
+      if (!nearKick) {
+        nonKickBursts.push(burstVal)
+      }
+    }
+
+    nonKickBursts.sort((a, b) => a - b)
+    const refSnareBurst = nonKickBursts.length > 0 ? quantileSorted(nonKickBursts, 0.5) : 0
+
+    const filtered: number[] = []
+    for (const c of candidates) {
+      if (!c.nearKick) {
+        filtered.push(c.time)
+        continue
+      }
+      if (c.peakVal >= c.localMean * syncBoostRatio && c.burstVal >= refSnareBurst * 0.65) {
+        filtered.push(c.time)
+      }
+    }
+
+    return filtered
   }
 
   /**
@@ -345,8 +426,9 @@ export class AudioFeatureExtractor {
 
     const melLowBin = Math.max(1, Math.floor((400 * frameSize) / sampleRate))
     const melHighBin = Math.min(half, Math.ceil((4000 * frameSize) / sampleRate))
-    const snareLowBin = Math.max(1, Math.floor((1500 * frameSize) / sampleRate))
-    const snareHighBin = Math.min(half, Math.ceil((6000 * frameSize) / sampleRate))
+    // 800Hz-4500Hz 聚焦军鼓中高频击打与响弦，同时削弱 >4500Hz 连续踩镲的基线抬升
+    const snareLowBin = Math.max(1, Math.floor((800 * frameSize) / sampleRate))
+    const snareHighBin = Math.min(half, Math.ceil((4500 * frameSize) / sampleRate))
     const cenLowBin = Math.max(1, Math.floor((LOG_CENTROID_MIN_HZ * frameSize) / sampleRate))
     const cenHighBin = Math.min(half, Math.ceil((LOG_CENTROID_MAX_HZ * frameSize) / sampleRate))
 

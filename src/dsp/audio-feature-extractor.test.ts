@@ -1,0 +1,144 @@
+import { describe, it, expect } from 'vitest'
+import { AudioFeatureExtractor } from './audio-feature-extractor.js'
+import type { MonoStems } from '../types.js'
+
+/**
+ * 合成受控的鼓组测试音频：
+ * - 底鼓：80Hz 低频衰减脉冲 + 轻微 1.8kHz 锤头瞬态
+ * - 军鼓：1.0kHz / 1.8kHz / 3.1kHz 中高频叠加衰减爆发
+ * - 连续踩镲：6.5kHz 16 分音符轻敲（验证不会引发军鼓误报）
+ */
+function buildSyntheticDrums(options: {
+  sampleRate: number
+  durationSec: number
+  kickTimes: number[]
+  snareTimes: number[]
+  hihatIntervalSec?: number
+}): Float32Array {
+  const { sampleRate, durationSec, kickTimes, snareTimes, hihatIntervalSec } = options
+  const totalSamples = Math.floor(sampleRate * durationSec)
+  const drums = new Float32Array(totalSamples)
+
+  // 1. 注入底鼓（低频体 + 弱锤头声）
+  for (const t of kickTimes) {
+    const start = Math.floor(t * sampleRate)
+    const len = Math.floor(0.08 * sampleRate)
+    for (let i = 0; i < len && start + i < totalSamples; i++) {
+      const env = Math.exp(-i / (0.022 * sampleRate))
+      const clickEnv = Math.exp(-i / (0.004 * sampleRate))
+      drums[start + i] +=
+        Math.sin((2 * Math.PI * 80 * i) / sampleRate) * env * 0.9 +
+        Math.sin((2 * Math.PI * 1800 * i) / sampleRate) * clickEnv * 0.04
+    }
+  }
+
+  // 2. 注入军鼓（800-4500Hz 中高频冲击 + 响弦泛音）
+  for (const t of snareTimes) {
+    const start = Math.floor(t * sampleRate)
+    const len = Math.floor(0.09 * sampleRate)
+    for (let i = 0; i < len && start + i < totalSamples; i++) {
+      const env = Math.exp(-i / (0.025 * sampleRate))
+      const tone =
+        Math.sin((2 * Math.PI * 1050 * i) / sampleRate) * 0.45 +
+        Math.sin((2 * Math.PI * 1950 * i) / sampleRate) * 0.40 +
+        Math.sin((2 * Math.PI * 3200 * i) / sampleRate) * 0.30
+      drums[start + i] += tone * env * 0.85
+    }
+  }
+
+  // 3. 注入高频连续踩镲（6.5kHz，位于 4500Hz 截断线之上）
+  if (hihatIntervalSec && hihatIntervalSec > 0) {
+    const len = Math.floor(0.025 * sampleRate)
+    for (let t = 0.25; t < durationSec - 0.25; t += hihatIntervalSec) {
+      const start = Math.floor(t * sampleRate)
+      for (let i = 0; i < len && start + i < totalSamples; i++) {
+        const env = Math.exp(-i / (0.006 * sampleRate))
+        drums[start + i] += Math.sin((2 * Math.PI * 6500 * i) / sampleRate) * env * 0.22
+      }
+    }
+  }
+
+  return drums
+}
+
+function createStemsFromDrums(drums: Float32Array, sampleRate: number): MonoStems {
+  const len = drums.length
+  return {
+    drums,
+    bass: new Float32Array(len),
+    other: new Float32Array(len),
+    vocals: new Float32Array(len),
+    sampleRate,
+  }
+}
+
+describe('AudioFeatureExtractor 军鼓提取调优', () => {
+  it('在 120 BPM 摇滚底鼓 + 反拍军鼓 + 16 分高频踩镲下高召回提取军鼓且不误报踩镲', () => {
+    const sampleRate = 22050
+    const durationSec = 16
+    const kickTimes: number[] = []
+    const snareTimes: number[] = []
+
+    // 120 BPM：拍长 0.5s，底鼓在 1/3 拍，军鼓在 2/4 拍
+    for (let beat = 1; beat <= 30; beat++) {
+      const t = beat * 0.5
+      if (beat % 2 === 1) kickTimes.push(t)
+      else snareTimes.push(t)
+    }
+
+    const drums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes,
+      snareTimes,
+      hihatIntervalSec: 0.125, // 16 分音符高频踩镲
+    })
+
+    const extractor = new AudioFeatureExtractor()
+    const result = extractor.analyzeWithStems(createStemsFromDrums(drums, sampleRate), drums)
+    const detectedSnares = result.snareOnsets ?? []
+
+    // 计算对真实反拍军鼓的召回率（容差 ±60ms）
+    let matched = 0
+    for (const expected of snareTimes) {
+      if (detectedSnares.some((d) => Math.abs(d - expected) <= 0.06)) {
+        matched++
+      }
+    }
+    const recall = matched / snareTimes.length
+
+    expect(recall).toBeGreaterThanOrEqual(0.9)
+    // 高频踩镲不应引发大量误报（总检出数不超过真实军鼓的 1.35 倍）
+    expect(detectedSnares.length).toBeLessThanOrEqual(Math.ceil(snareTimes.length * 1.35))
+  })
+
+  it('抑制纯底鼓锤头高频串扰，同时保留真实的「底鼓 + 军鼓齐奏」点', () => {
+    const sampleRate = 22050
+    const durationSec = 12
+    const kickTimes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    // 仅在 2.5s / 5.5s / 8.5s 有反拍军鼓，并在 6.0s 构造一次真实的底鼓 + 军鼓强齐奏
+    const syncTime = 6.0
+    const snareTimes = [2.5, 5.5, syncTime, 8.5]
+
+    const drums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes,
+      snareTimes,
+    })
+
+    const extractor = new AudioFeatureExtractor()
+    const result = extractor.analyzeWithStems(createStemsFromDrums(drums, sampleRate), drums)
+    const detectedSnares = result.snareOnsets ?? []
+
+    // 真实齐奏点 6.0s 应被保留
+    expect(detectedSnares.some((d) => Math.abs(d - syncTime) <= 0.06)).toBe(true)
+
+    // 纯底鼓点（不含 6.0s）不应被大量误检为军鼓
+    const pureKicks = kickTimes.filter((t) => t !== syncTime)
+    const falseKickMatches = pureKicks.filter((k) =>
+      detectedSnares.some((d) => Math.abs(d - k) <= 0.03),
+    )
+    expect(falseKickMatches.length).toBeLessThanOrEqual(1)
+  })
+})
