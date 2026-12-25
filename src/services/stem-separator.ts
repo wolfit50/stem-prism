@@ -50,12 +50,13 @@ function parseFiniteEnv(raw: string | undefined, fallback: number): number {
 }
 
 export function resolveExecutionProviders(choice: ExecutionProviderChoice, platform = process.platform): string[] {
+  if (choice === 'webgpu') return ['webgpu', 'cpu']
   if (choice === 'dml') return ['dml', 'cpu']
   if (choice === 'cuda') return ['cuda', 'cpu']
   if (choice === 'coreml') return ['coreml', 'cpu']
   if (choice === 'cpu') return ['cpu']
 
-  if (platform === 'win32') return ['dml', 'cpu']
+  if (platform === 'win32') return ['webgpu', 'dml', 'cpu']
   if (platform === 'darwin') return ['coreml', 'cpu']
   return ['cpu']
 }
@@ -151,8 +152,8 @@ export class StemSeparator {
       const sessionOptions: OrtSessionOptions = {
         executionProviders: this.providers,
       }
-      // DirectML 在复杂图上需关闭 memPattern 并采用串行执行以保证显存稳定
-      if (this.providers[0] === 'dml') {
+      // DirectML 与 WebGPU 后端在复杂图上需关闭 memPattern 并采用串行执行以保证显存与数值稳定
+      if (this.providers[0] === 'dml' || this.providers[0] === 'webgpu') {
         sessionOptions.enableMemPattern = false
         sessionOptions.executionMode = 'sequential'
       }

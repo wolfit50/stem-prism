@@ -51,4 +51,4 @@ export interface MonoStems {
   sampleRate: number
 }
 
-export type ExecutionProviderChoice = 'auto' | 'dml' | 'cuda' | 'coreml' | 'cpu'
+export type ExecutionProviderChoice = 'auto' | 'webgpu' | 'dml' | 'cuda' | 'coreml' | 'cpu'

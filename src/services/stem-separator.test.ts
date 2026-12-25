@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { StemSeparator } from './stem-separator.js'
+import { StemSeparator, resolveExecutionProviders } from './stem-separator.js'
 import { AudioFeatureExtractor, mixStereoToMono } from '../dsp/audio-feature-extractor.js'
 import type { MonoStems, StereoPCM } from '../types.js'
 
@@ -189,5 +189,12 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     const nanBuf = new Float32Array(8192)
     nanBuf[0] = Number.NaN
     expect(saneCheck(nanBuf)).toBe(false)
+  })
+
+  it('resolveExecutionProviders 在 Windows 下优先启用 webgpu 并在显式指定时正确映射', () => {
+    expect(resolveExecutionProviders('auto', 'win32')).toEqual(['webgpu', 'dml', 'cpu'])
+    expect(resolveExecutionProviders('webgpu', 'win32')).toEqual(['webgpu', 'cpu'])
+    expect(resolveExecutionProviders('dml', 'win32')).toEqual(['dml', 'cpu'])
+    expect(resolveExecutionProviders('cpu', 'win32')).toEqual(['cpu'])
   })
 })
