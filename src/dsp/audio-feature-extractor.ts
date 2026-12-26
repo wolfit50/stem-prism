@@ -283,31 +283,31 @@ export class AudioFeatureExtractor {
   }
 
   /**
-   * 推断前奏结束线索：取「人声正式开口」与「真实鼓组稳定连续入场」中较早的有效时间
+   * 推断前奏结束线索：
+   * - 有人声曲优先取「连续稳定唱段入场」（4s 窗内至少 2 句有效人声且首句 >= 4.0s），过滤前奏单句哼唱或分离串音
+   * - 纯器乐曲回退至「真实鼓组稳定连续入场」（>= 4.5s）
    */
   private resolveIntroCueSec(vocalNotes: readonly VocalNote[], kickOnsets: readonly number[]): number | undefined {
-    let earliest: number | undefined
-
-    // 1. 人声首句正式入场（>= 2.0s 且延音 >= 0.35s，过滤极短换气或前奏误检）
-    for (const vn of vocalNotes) {
-      if (vn.time >= 2.0 && vn.duration >= 0.35) {
-        earliest = vn.time
-        break
-      }
-    }
-
-    // 2. 真实鼓组稳定进场（2.5s 滑窗内连续出现 >= 3 脚底鼓，且位于 >= 3.0s 之后）
-    if (kickOnsets.length >= 3) {
-      for (let i = 0; i <= kickOnsets.length - 3; i++) {
-        if (kickOnsets[i] < 3.0) continue
-        if (kickOnsets[i + 2] - kickOnsets[i] <= 2.5) {
-          earliest = earliest === undefined ? kickOnsets[i] : Math.min(earliest, kickOnsets[i])
-          break
+    const validVocals = vocalNotes.filter((vn) => vn.time >= 4.0 && vn.duration >= 0.35)
+    if (validVocals.length >= 2) {
+      for (let i = 0; i < validVocals.length - 1; i++) {
+        if (validVocals[i + 1].time - validVocals[i].time <= 4.0) {
+          return validVocals[i].time
         }
       }
     }
 
-    return earliest
+    // 无连续人声（纯器乐曲或极晚进唱）时再参考鼓组稳定连续入场
+    if (vocalNotes.length < 6 && kickOnsets.length >= 3) {
+      for (let i = 0; i <= kickOnsets.length - 3; i++) {
+        if (kickOnsets[i] < 4.5) continue
+        if (kickOnsets[i + 2] - kickOnsets[i] <= 2.5) {
+          return kickOnsets[i]
+        }
+      }
+    }
+
+    return undefined
   }
 
   /**
@@ -870,8 +870,8 @@ export class AudioFeatureExtractor {
     let introEnd = Math.min(16, Math.max(2, Math.floor(n * 0.05)))
     const maxIntro = Math.min(48, Math.floor(n * 0.14))
     while (introEnd < maxIntro && smoothed[introEnd] < introExit) introEnd++
-    if (typeof introCueSec === 'number' && Number.isFinite(introCueSec) && introCueSec >= 2.0) {
-      const cueIdx = Math.max(4, Math.floor(introCueSec / 0.5))
+    if (typeof introCueSec === 'number' && Number.isFinite(introCueSec) && introCueSec >= 4.0) {
+      const cueIdx = Math.max(8, Math.floor(introCueSec / 0.5))
       if (cueIdx < introEnd) {
         introEnd = cueIdx
       }
