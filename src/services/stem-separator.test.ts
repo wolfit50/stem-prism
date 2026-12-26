@@ -197,4 +197,36 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     expect(resolveExecutionProviders('dml', 'win32')).toEqual(['dml', 'cpu'])
     expect(resolveExecutionProviders('cpu', 'win32')).toEqual(['cpu'])
   })
+
+  it('非 cpu 后端抛出运行时错误（如 WebGPU Invalid Buffer）时自动释放会话并切 cpu 续跑成功', async () => {
+    const segLen = 256
+    let calls = 0
+    const separator = new StemSeparator({
+      provider: 'webgpu',
+      segmentSamples: segLen,
+      idleReleaseMs: 0,
+      customRunner: async (_input, len) => {
+        calls++
+        if (calls === 1) {
+          throw new Error('WebGPU error scope failed. type=2. [Invalid Buffer (unlabeled)]')
+        }
+        const out = new Float32Array(4 * 2 * len)
+        out.fill(0.25)
+        return out
+      },
+    })
+    const releaseSpy = vi.spyOn(separator, 'release')
+    const pcm: StereoPCM = {
+      left: new Float32Array(segLen),
+      right: new Float32Array(segLen),
+      sampleRate: 22050,
+    }
+
+    const stems = await separator.separateToMonoStems(pcm)
+    expect(calls).toBe(2)
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+    expect(separator.getStatus().providers).toEqual(['cpu'])
+    expect(separator.getStatus().fallbackReason).toContain('webgpu runtime error')
+    expect(stems.drums[0]).toBeCloseTo(0.25, 4)
+  })
 })

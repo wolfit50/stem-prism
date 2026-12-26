@@ -178,11 +178,11 @@ export class StemSeparator {
   }
 
   private async runChunk(input: Float32Array): Promise<{ data: Float32Array; dispose: () => void }> {
-    if (this.customRunner) {
-      const data = await this.customRunner(input, this.segmentSamples)
-      return { data, dispose: () => {} }
-    }
     const executeOnce = async (): Promise<{ data: Float32Array; dispose: () => void }> => {
+      if (this.customRunner) {
+        const data = await this.customRunner(input, this.segmentSamples)
+        return { data, dispose: () => {} }
+      }
       const { ort, session } = await this.ensureSession()
       const inputName = session.inputNames[0]
       const outputName = session.outputNames[0]
@@ -206,16 +206,30 @@ export class StemSeparator {
       }
     }
 
-    const first = await executeOnce()
-    if (this.providers[0] !== 'cpu' && !this.isOutputNumericallySane(first.data)) {
-      const brokenProvider = this.providers[0]
-      first.dispose()
+    const fallbackToCpuAndRetry = async (reason: string): Promise<{ data: Float32Array; dispose: () => void }> => {
       await this.release()
       this.providers = ['cpu']
-      this.fallbackReason = `${brokenProvider} numerical overflow detected; switched to cpu`
+      this.fallbackReason = reason
       return executeOnce()
     }
-    return first
+
+    try {
+      const first = await executeOnce()
+      if (this.providers[0] !== 'cpu' && !this.isOutputNumericallySane(first.data)) {
+        const brokenProvider = this.providers[0]
+        first.dispose()
+        return fallbackToCpuAndRetry(`${brokenProvider} numerical overflow detected; switched to cpu`)
+      }
+      return first
+    } catch (err) {
+      // WebGPU / DirectML 在长曲多块推理中偶发驱动/Buffer 失效时，自动释放损坏会话并切 CPU 续跑，避免 500 降级回 dsp-v3
+      if (this.providers[0] !== 'cpu') {
+        const brokenProvider = this.providers[0]
+        const msg = err instanceof Error ? err.message : String(err)
+        return fallbackToCpuAndRetry(`${brokenProvider} runtime error (${msg.slice(0, 120)}); switched to cpu`)
+      }
+      throw err
+    }
   }
 
   /**

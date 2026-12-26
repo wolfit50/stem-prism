@@ -265,4 +265,43 @@ describe('AudioFeatureExtractor 军鼓提取调优', () => {
     expect(res.snareOnsets).toEqual([])
     expect(Math.abs(res.bpm - 120)).toBeLessThanOrEqual(1.5)
   })
+
+  it('beats 微吸附窗口收紧至 ±25ms 后，相邻拍距误差严格稳定在 ≤50ms 内', () => {
+    const sampleRate = 22050
+    const durationSec = 16
+    // 120 BPM（拍距 500ms），但故意在部分拍点附近 ±60ms 处制造离拍切分音，验证不会被硬拽变形
+    const kickTimes: number[] = []
+    const snareTimes: number[] = []
+    for (let b = 1; b < 30; b++) {
+      const t = b * 0.5
+      kickTimes.push(t)
+      if (b % 3 === 0) snareTimes.push(t + 0.065)
+    }
+    const drums = buildSyntheticDrums({ sampleRate, durationSec, kickTimes, snareTimes })
+    const extractor = new AudioFeatureExtractor()
+    const res = extractor.analyzeWithStems(createStemsFromDrums(drums, sampleRate), drums)
+
+    const exp = 60 / res.bpm
+    let maxErrMs = 0
+    for (let i = 1; i < res.beats.length; i++) {
+      maxErrMs = Math.max(maxErrMs, Math.abs(res.beats[i] - res.beats[i - 1] - exp) * 1000)
+    }
+    expect(maxErrMs).toBeLessThanOrEqual(52)
+  })
+
+  it('detectSegments 结合人声/鼓组入场线索能及时截断前奏，不再硬顶 24s 上限', () => {
+    const extractor = new AudioFeatureExtractor()
+    // 400 个 0.5s 窗口 = 200s 曲目：前 40s 舒缓低能量（0.2），后 160s 副歌高能量（0.8）
+    const curve = Array.from({ length: 400 }, (_, i) => (i < 80 ? 0.2 : 0.8))
+
+    const withoutCue = extractor.detectSegments(curve)
+    expect(withoutCue[0].type).toBe('intro')
+    expect(withoutCue[0].endTime).toBeGreaterThanOrEqual(20)
+
+    // 人声在 9.0s 正式起唱 → intro 应在 9s 左右结束进入 verse
+    const withCue = extractor.detectSegments(curve, 9.0)
+    expect(withCue[0].type).toBe('intro')
+    expect(withCue[0].endTime).toBeLessThanOrEqual(9.5)
+    expect(withCue[1].type).toBe('verse')
+  })
 })

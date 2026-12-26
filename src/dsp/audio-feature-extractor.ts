@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AnalysisResult, MonoStems, Segment, SegmentType, StereoPCM } from '../types.js'
+import type { AnalysisResult, MonoStems, Segment, SegmentType, StereoPCM, VocalNote } from '../types.js'
 import { extractVocalNotes } from './vocal-pitch-tracker.js'
 
 export function quantileSorted(sorted: ArrayLike<number>, q: number): number {
@@ -205,9 +205,8 @@ export class AudioFeatureExtractor {
     const sampleRate = stems.sampleRate
     const duration = mixMono.length / sampleRate
 
-    // 1. 混音总能量与段落（保留全局响度结构）
+    // 1. 混音总能量（稍后结合人声/鼓组入场线索切分段落）
     const energyCurve = this.computeEnergyCurve(mixMono, sampleRate, 0.5)
-    const segments = this.detectSegments(energyCurve)
 
     // 2. 鼓组轨：先按 p95 能量比判定是否存在真实鼓组，避免纯钢琴等无鼓曲把极弱分离串音放大为幽灵鼓点
     const mixSpectral = this.extractSpectralFeatures(mixMono, sampleRate)
@@ -250,6 +249,10 @@ export class AudioFeatureExtractor {
     const pitchCentroids = this.blendPitchCentroids(vocalSpectral, otherSpectral)
     const vocalNotes = extractVocalNotes(stems.vocals, sampleRate)
 
+    // 结合人声首句开口与真实鼓组连续入场，避免轻快主歌被误吞进 24s 前奏上限
+    const introCueSec = this.resolveIntroCueSec(vocalNotes, kickOnsets)
+    const segments = this.detectSegments(energyCurve, introCueSec)
+
     // 4. 贝斯轨：干净低频能量曲线
     const lowEnergyCurve = this.computeEnergyCurve(stems.bass, sampleRate, 0.5)
 
@@ -277,6 +280,34 @@ export class AudioFeatureExtractor {
       lowEnergyCurve,
       vocalNotes,
     }
+  }
+
+  /**
+   * 推断前奏结束线索：取「人声正式开口」与「真实鼓组稳定连续入场」中较早的有效时间
+   */
+  private resolveIntroCueSec(vocalNotes: readonly VocalNote[], kickOnsets: readonly number[]): number | undefined {
+    let earliest: number | undefined
+
+    // 1. 人声首句正式入场（>= 2.0s 且延音 >= 0.35s，过滤极短换气或前奏误检）
+    for (const vn of vocalNotes) {
+      if (vn.time >= 2.0 && vn.duration >= 0.35) {
+        earliest = vn.time
+        break
+      }
+    }
+
+    // 2. 真实鼓组稳定进场（2.5s 滑窗内连续出现 >= 3 脚底鼓，且位于 >= 3.0s 之后）
+    if (kickOnsets.length >= 3) {
+      for (let i = 0; i <= kickOnsets.length - 3; i++) {
+        if (kickOnsets[i] < 3.0) continue
+        if (kickOnsets[i + 2] - kickOnsets[i] <= 2.5) {
+          earliest = earliest === undefined ? kickOnsets[i] : Math.min(earliest, kickOnsets[i])
+          break
+        }
+      }
+    }
+
+    return earliest
   }
 
   /**
@@ -718,20 +749,24 @@ export class AudioFeatureExtractor {
       ? this.evaluatePhaseCoherence(weightedEvents, beatInterval).phase
       : 0
 
+    // 有鼓曲优先以真实底鼓作为微吸附锚点，窗口严格收紧至 ±25ms，避免 ±75ms 硬拉导致拍距畸变 140ms+
+    const snapSource = kickOnsets && kickOnsets.length > 5 ? kickOnsets : onsets
+    const snapWindowSec = 0.025
+
     let t = phase
-    let onsetIdx = 0
+    let snapIdx = 0
     while (t < duration) {
-      while (onsetIdx < onsets.length && onsets[onsetIdx] < t - 0.075) onsetIdx++
-      let bestOnset: number | null = null
-      let bestDist = 0.075
-      for (let j = onsetIdx; j < onsets.length && onsets[j] <= t + 0.075; j++) {
-        const dist = Math.abs(onsets[j] - t)
+      while (snapIdx < snapSource.length && snapSource[snapIdx] < t - snapWindowSec) snapIdx++
+      let bestSnap: number | null = null
+      let bestDist = snapWindowSec
+      for (let j = snapIdx; j < snapSource.length && snapSource[j] <= t + snapWindowSec; j++) {
+        const dist = Math.abs(snapSource[j] - t)
         if (dist < bestDist) {
           bestDist = dist
-          bestOnset = onsets[j]
+          bestSnap = snapSource[j]
         }
       }
-      beats.push(bestOnset ?? t)
+      beats.push(bestSnap ?? t)
       t += beatInterval
     }
     return beats
@@ -794,7 +829,7 @@ export class AudioFeatureExtractor {
     return curve
   }
 
-  detectSegments(energyCurve: number[]): Segment[] {
+  detectSegments(energyCurve: number[], introCueSec?: number): Segment[] {
     const n = energyCurve.length
     if (n === 0) return []
     if (n <= 4) return [{ type: 'outro', startTime: 0, endTime: n * 0.5 }]
@@ -830,11 +865,17 @@ export class AudioFeatureExtractor {
       labels[i] = state
     }
 
-    // 以中低能量线（p35）作为前奏/尾奏与主歌的切分边界，避免低能主歌被误吞进 24s 前奏上限
+    // 以中低能量线（p35）作为前奏/尾奏与主歌的切分边界，并结合人声/鼓组入场线索提前截断，避免轻快主歌被吞进 24s 前奏
     const introExit = quantileSorted(sample, 0.35)
     let introEnd = Math.min(16, Math.max(2, Math.floor(n * 0.05)))
     const maxIntro = Math.min(48, Math.floor(n * 0.14))
     while (introEnd < maxIntro && smoothed[introEnd] < introExit) introEnd++
+    if (typeof introCueSec === 'number' && Number.isFinite(introCueSec) && introCueSec >= 2.0) {
+      const cueIdx = Math.max(4, Math.floor(introCueSec / 0.5))
+      if (cueIdx < introEnd) {
+        introEnd = cueIdx
+      }
+    }
     let outroLen = Math.min(12, Math.max(2, Math.floor(n * 0.04)))
     const maxOutro = Math.min(36, Math.floor(n * 0.12))
     while (outroLen < maxOutro && n - 1 - outroLen > introEnd && smoothed[n - 1 - outroLen] < introExit) outroLen++
