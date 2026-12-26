@@ -209,21 +209,27 @@ export class AudioFeatureExtractor {
     const energyCurve = this.computeEnergyCurve(mixMono, sampleRate, 0.5)
     const segments = this.detectSegments(energyCurve)
 
-    // 2. 鼓组轨：无串扰底鼓 + 调优军鼓（800-4500Hz 中高频爆发 + 底鼓锤头串扰抑制）
-    const kickOnsets = this.detectKickOnsets(stems.drums, sampleRate)
+    // 2. 鼓组轨：先按 p95 能量比判定是否存在真实鼓组，避免纯钢琴等无鼓曲把极弱分离串音放大为幽灵鼓点
+    const mixSpectral = this.extractSpectralFeatures(mixMono, sampleRate)
     const drumSpectral = this.extractSpectralFeatures(stems.drums, sampleRate)
-    const rawSnareOnsets = this.pickAdaptivePeaks(
-      drumSpectral.snareFlux,
-      drumSpectral.sampleRate,
-      drumSpectral.hopSize,
-      {
-        windowSize: 16,
-        localMultiplier: 1.45,
-        globalMultiplier: 0.30,
-        minIntervalSec: 0.16,
-      },
-    )
-    const snareOnsets = this.filterSnareOnsetsAgainstKicks(rawSnareOnsets, kickOnsets, drumSpectral)
+    const hasRealDrums = this.hasDrumPresence(drumSpectral.rms, mixSpectral.rms)
+    const kickOnsets = hasRealDrums ? this.detectKickOnsets(stems.drums, sampleRate) : []
+    const rawSnareOnsets = hasRealDrums
+      ? this.pickAdaptivePeaks(
+          drumSpectral.snareFlux,
+          drumSpectral.sampleRate,
+          drumSpectral.hopSize,
+          {
+            windowSize: 16,
+            localMultiplier: 1.45,
+            globalMultiplier: 0.30,
+            minIntervalSec: 0.16,
+          },
+        )
+      : []
+    const snareOnsets = hasRealDrums
+      ? this.filterSnareOnsetsAgainstKicks(rawSnareOnsets, kickOnsets, drumSpectral)
+      : []
 
     // 3. 人声轨为主、伴奏轨补齐无人声区间的旋律起音与谱质心
     const vocalSpectral = this.extractSpectralFeatures(stems.vocals, sampleRate)
@@ -247,10 +253,9 @@ export class AudioFeatureExtractor {
     // 4. 贝斯轨：干净低频能量曲线
     const lowEnergyCurve = this.computeEnergyCurve(stems.bass, sampleRate, 0.5)
 
-    // 5. 全频 Onsets、小数 BPM 与最优相位拍点（叠加鼓轨权重）
-    const mixSpectral = this.extractSpectralFeatures(mixMono, sampleRate)
+    // 5. 全频 Onsets、小数 BPM 与最优相位拍点（无鼓曲回退混音轨，避免在极弱串音上算拍速）
     const onsets = this.detectOnsetsFromSpectral(mixSpectral)
-    const bpmSource = maxValue(drumSpectral.rms, 0) > 1e-4 ? stems.drums : mixMono
+    const bpmSource = hasRealDrums ? stems.drums : mixMono
     const bpm = this.detectBPM(bpmSource, sampleRate, onsets, kickOnsets)
     const beats = this.detectBeatsFromOnsets(mixMono, sampleRate, bpm, onsets, kickOnsets)
 
@@ -272,6 +277,18 @@ export class AudioFeatureExtractor {
       lowEnergyCurve,
       vocalNotes,
     }
+  }
+
+  /**
+   * 判定鼓轨相对混音是否存在真实鼓组（以 p95 帧 RMS 占比过滤纯钢琴/清唱的极微弱分离串音）
+   */
+  private hasDrumPresence(drumRms: Float32Array, mixRms: Float32Array): boolean {
+    if (drumRms.length === 0 || mixRms.length === 0) return false
+    const sortedDrum = Float32Array.from(drumRms).sort()
+    const sortedMix = Float32Array.from(mixRms).sort()
+    const drumP95 = quantileSorted(sortedDrum, 0.95)
+    const mixP95 = quantileSorted(sortedMix, 0.95)
+    return drumP95 > 1e-3 && mixP95 > 1e-4 && drumP95 / mixP95 >= 0.08
   }
 
   /**
@@ -577,10 +594,12 @@ export class AudioFeatureExtractor {
     const frameSize = Math.floor(sampleRate * 0.01)
     if (frameSize === 0) return 120
     const numFrames = Math.floor(samples.length / frameSize)
-    if (numFrames === 0) return 120
-    const energy = new Float32Array(numFrames)
+    if (numFrames < 2) return 120
 
-    let energySum = 0
+    // 计算正向能量差分（Onset Strength Envelope），消除慢歌长音衰减引起的短 lag（倍频）虚高
+    const diff = new Float32Array(numFrames)
+    let prevRms = 0
+    let diffSum = 0
     for (let i = 0; i < numFrames; i++) {
       let sum = 0
       const base = i * frameSize
@@ -589,17 +608,22 @@ export class AudioFeatureExtractor {
         sum += s * s
       }
       const rms = Math.sqrt(sum / frameSize)
-      energy[i] = rms
-      energySum += rms
+      if (i > 0) {
+        const d = Math.max(0, rms - prevRms)
+        diff[i] = d
+        diffSum += d
+      }
+      prevRms = rms
     }
-    const meanEnergy = energySum / numFrames
+    const meanDiff = diffSum / numFrames
     for (let i = 0; i < numFrames; i++) {
-      energy[i] -= meanEnergy
+      diff[i] -= meanDiff
     }
 
     const fps = 100
     const minLag = Math.round((fps * 60) / 200)
-    const maxLag = Math.round((fps * 60) / 60)
+    // 下探至 30 BPM，确保 60~119 BPM 慢歌的 0.5x 半小节谐波公平参与评分
+    const maxLag = Math.round((fps * 60) / 30)
     const corr = new Float32Array(maxLag - minLag + 1)
 
     for (let lag = minLag; lag <= maxLag; lag++) {
@@ -607,7 +631,7 @@ export class AudioFeatureExtractor {
       const count = numFrames - lag
       if (count <= 0) continue
       for (let i = 0; i < count; i++) {
-        sum += energy[i] * energy[i + lag]
+        sum += diff[i] * diff[i + lag]
       }
       corr[lag - minLag] = sum / count
     }
@@ -620,26 +644,25 @@ export class AudioFeatureExtractor {
     }
     if (peaks.length === 0) return 120
 
+    const peakNear = (target: number): number => {
+      const sigma = target * 0.03
+      let bestHit = 0
+      for (const p of peaks) {
+        const delta = Math.abs(p.bpm - target)
+        if (delta <= target * 0.12) {
+          const weighted = p.strength * Math.exp(-0.5 * (delta / sigma) ** 2)
+          if (weighted > bestHit) bestHit = weighted
+        }
+      }
+      return bestHit
+    }
+
     let coarseBpm = 120
     let bestCoarseScore = -Infinity
 
     for (let bpm = 60; bpm <= 200; bpm++) {
-      let familyHit = 0
-      for (const mult of [0.5, 1]) {
-        const target = bpm * mult
-        const sigma = target * 0.03
-        let bestHit = 0
-        for (const p of peaks) {
-          const delta = Math.abs(p.bpm - target)
-          if (delta <= target * 0.12) {
-            const weighted = p.strength * Math.exp(-0.5 * (delta / sigma) ** 2)
-            if (weighted > bestHit) bestHit = weighted
-          }
-        }
-        familyHit += bestHit
-      }
-      const family = familyHit * 0.5
-      const logDist = Math.log2(bpm / 122)
+      const family = peakNear(bpm) + 0.45 * peakNear(bpm * 0.5)
+      const logDist = Math.log2(bpm / 115)
       const tempoPrior = 0.88 + 0.12 * Math.exp(-0.5 * (logDist / 0.55) ** 2)
       const score = family * tempoPrior
       if (score > bestCoarseScore) {
@@ -728,7 +751,9 @@ export class AudioFeatureExtractor {
     const globalMean = total / len
 
     const { windowSize, localMultiplier, globalMultiplier, minIntervalSec } = options
-    const peaks: number[] = []
+    const peaks: Array<{ time: number; value: number }> = []
+    // 单次敲击的瞬态起振窗（40ms）：同一次击打的微抖动双峰仅保留主峰，不随连续滚奏向后漂移
+    const sameHitMergeSec = Math.min(minIntervalSec, 0.04)
 
     for (let i = 1; i < len - 1; i++) {
       let localSum = 0
@@ -739,11 +764,17 @@ export class AudioFeatureExtractor {
 
       const threshold = localMean * localMultiplier + globalMean * globalMultiplier
       if (signal[i] > threshold && signal[i] > signal[i - 1] && signal[i] >= signal[i + 1]) {
-        peaks.push((i * hopSize) / sampleRate)
+        const time = (i * hopSize) / sampleRate
+        const last = peaks[peaks.length - 1]
+        if (!last || time - last.time > minIntervalSec) {
+          peaks.push({ time, value: signal[i] })
+        } else if (time - last.time <= sameHitMergeSec && signal[i] > last.value) {
+          peaks[peaks.length - 1] = { time, value: signal[i] }
+        }
       }
     }
 
-    return peaks.filter((t, i) => i === 0 || t - peaks[i - 1] > minIntervalSec)
+    return peaks.map((p) => p.time)
   }
 
   computeEnergyCurve(samples: Float32Array, sampleRate: number, windowSec = 0.5): number[] {
@@ -799,12 +830,14 @@ export class AudioFeatureExtractor {
       labels[i] = state
     }
 
+    // 以中低能量线（p35）作为前奏/尾奏与主歌的切分边界，避免低能主歌被误吞进 24s 前奏上限
+    const introExit = quantileSorted(sample, 0.35)
     let introEnd = Math.min(16, Math.max(2, Math.floor(n * 0.05)))
     const maxIntro = Math.min(48, Math.floor(n * 0.14))
-    while (introEnd < maxIntro && smoothed[introEnd] < chorusEnter) introEnd++
+    while (introEnd < maxIntro && smoothed[introEnd] < introExit) introEnd++
     let outroLen = Math.min(12, Math.max(2, Math.floor(n * 0.04)))
     const maxOutro = Math.min(36, Math.floor(n * 0.12))
-    while (outroLen < maxOutro && n - 1 - outroLen > introEnd && smoothed[n - 1 - outroLen] < chorusEnter) outroLen++
+    while (outroLen < maxOutro && n - 1 - outroLen > introEnd && smoothed[n - 1 - outroLen] < introExit) outroLen++
     labels.fill('intro', 0, Math.min(introEnd, n))
     labels.fill('outro', Math.max(introEnd, n - outroLen), n)
 
@@ -904,7 +937,7 @@ export class AudioFeatureExtractor {
       windowSize: 25,
       localMultiplier: 2.2,
       globalMultiplier: 0.8,
-      minIntervalSec: 0.18,
+      minIntervalSec: 0.10,
     })
   }
 

@@ -141,4 +141,128 @@ describe('AudioFeatureExtractor 军鼓提取调优', () => {
     )
     expect(falseKickMatches.length).toBeLessThanOrEqual(1)
   })
+
+  it('高速密集底鼓流（~116ms 间隔）不应触发多米诺链式丢峰，保持高召回率', () => {
+    const sampleRate = 22050
+    const durationSec = 10
+    const kickTimes: number[] = []
+    // 模拟 257 BPM 8 分高速连踩（2.0s ~ 6.0s，每 0.116s 一脚，共 34 脚）
+    for (let t = 2.0; t <= 5.95; t += 0.116) {
+      kickTimes.push(t)
+    }
+
+    const drums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes,
+      snareTimes: [],
+    })
+
+    const extractor = new AudioFeatureExtractor()
+    const detectedKicks = extractor.detectKickOnsets(drums, sampleRate)
+
+    let matched = 0
+    for (const expected of kickTimes) {
+      if (detectedKicks.some((d) => Math.abs(d - expected) <= 0.045)) {
+        matched++
+      }
+    }
+    const recall = matched / kickTimes.length
+    expect(recall).toBeGreaterThanOrEqual(0.85)
+  })
+
+  it('76 BPM 慢歌与 88 BPM 流行曲不应倍频误判，128 BPM 四拍曲保持准确不折半', () => {
+    const sampleRate = 22050
+    const durationSec = 24
+    const extractor = new AudioFeatureExtractor()
+
+    // 1. 76 BPM 抒情慢歌 + 8 分踩镲（152 BPM 间隔）→ 应锁定 ~76 BPM
+    const slowBeat = 60 / 76
+    const slowKicks: number[] = []
+    const slowSnares: number[] = []
+    for (let b = 1; b * slowBeat < durationSec - 0.5; b++) {
+      if (b % 2 === 1) slowKicks.push(b * slowBeat)
+      else slowSnares.push(b * slowBeat)
+    }
+    const slowDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: slowKicks,
+      snareTimes: slowSnares,
+      hihatIntervalSec: slowBeat / 2,
+    })
+    const slowRes = extractor.analyzeWithStems(createStemsFromDrums(slowDrums, sampleRate), slowDrums)
+    expect(Math.abs(slowRes.bpm - 76)).toBeLessThanOrEqual(1.5)
+
+    // 2. 88 BPM 流行摇滚 + 8 分踩镲 → 应锁定 ~88 BPM（不倍频为 176）
+    const midBeat = 60 / 88
+    const midKicks: number[] = []
+    const midSnares: number[] = []
+    for (let b = 1; b * midBeat < durationSec - 0.5; b++) {
+      if (b % 2 === 1) midKicks.push(b * midBeat)
+      else midSnares.push(b * midBeat)
+    }
+    const midDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: midKicks,
+      snareTimes: midSnares,
+      hihatIntervalSec: midBeat / 2,
+    })
+    const midRes = extractor.analyzeWithStems(createStemsFromDrums(midDrums, sampleRate), midDrums)
+    expect(Math.abs(midRes.bpm - 88)).toBeLessThanOrEqual(1.5)
+
+    // 3. 128 BPM 四拍舞曲（每拍底鼓 + 2/4 军鼓）→ 应锁定 ~128 BPM（不折半为 64）
+    const danceBeat = 60 / 128
+    const danceKicks: number[] = []
+    const danceSnares: number[] = []
+    for (let b = 1; b * danceBeat < durationSec - 0.5; b++) {
+      danceKicks.push(b * danceBeat)
+      if (b % 2 === 0) danceSnares.push(b * danceBeat)
+    }
+    const danceDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: danceKicks,
+      snareTimes: danceSnares,
+    })
+    const danceRes = extractor.analyzeWithStems(createStemsFromDrums(danceDrums, sampleRate), danceDrums)
+    expect(Math.abs(danceRes.bpm - 128)).toBeLessThanOrEqual(1.5)
+  })
+
+  it('无鼓纯器乐曲仅有极微弱鼓轨串音时应置空幽灵底鼓/军鼓并回退混音轨测速', () => {
+    const sampleRate = 22050
+    const durationSec = 10
+    const totalSamples = sampleRate * durationSec
+    const piano = new Float32Array(totalSamples)
+    const bleedDrums = new Float32Array(totalSamples)
+
+    // 模拟 120 BPM 纯钢琴伴奏 + 2% 极微弱分离串音漏入 drums 轨
+    for (let beat = 1; beat < 19; beat++) {
+      const start = Math.floor(beat * 0.5 * sampleRate)
+      const len = Math.floor(0.25 * sampleRate)
+      for (let i = 0; i < len && start + i < totalSamples; i++) {
+        const env = Math.exp(-i / (0.09 * sampleRate))
+        const sample = Math.sin((2 * Math.PI * 523.25 * i) / sampleRate) * env * 0.6
+        piano[start + i] += sample
+        bleedDrums[start + i] += sample * 0.02
+      }
+    }
+
+    const extractor = new AudioFeatureExtractor()
+    const res = extractor.analyzeWithStems(
+      {
+        drums: bleedDrums,
+        bass: new Float32Array(totalSamples),
+        other: piano,
+        vocals: new Float32Array(totalSamples),
+        sampleRate,
+      },
+      piano,
+    )
+
+    expect(res.kickOnsets).toEqual([])
+    expect(res.snareOnsets).toEqual([])
+    expect(Math.abs(res.bpm - 120)).toBeLessThanOrEqual(1.5)
+  })
 })
