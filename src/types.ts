@@ -44,6 +44,9 @@ export interface AnalysisResult {
   sampleRate: number
   kickOnsets?: number[]
   snareOnsets?: number[]
+  crashOnsets?: number[]
+  bassOnsets?: number[]
+  vocalOnsets?: number[]
   melodyOnsets?: number[]
   pitchCentroids?: number[]
   lowEnergyCurve?: number[]

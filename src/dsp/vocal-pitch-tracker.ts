@@ -6,7 +6,7 @@ import type { VocalNote } from '../types.js'
  * 用途：基于 HTDemucs 分离出的干净 vocals 单声道轨提取高置信度人声乐句（起音、持续时长、归一化对数音高），
  *       供 Beat Journey 4K 与 3D 跑酷谱面生成器生成精准的人声长条与旋律走向。
  * 输入：vocals 单声道 PCM（Float32Array）与采样率（Hz）
- * 输出：按时间升序排列的 VocalNote[]（仅保留持续 >= 0.25s 的稳定发声乐句）
+ * 输出：按时间升序排列的 VocalNote[]（仅保留持续 >= 0.105s 的稳定发声乐句，覆盖 160+ BPM 快嘴 8 分唱字与延音）
  * 依赖：仅依赖 ../types.js，无外部第三方包依赖，可独立单元测试
  */
 
@@ -19,14 +19,14 @@ const VOCAL_MIN_HZ = 85
 const VOCAL_MAX_HZ = 1000
 const VOCAL_LOG_SPAN = Math.log2(VOCAL_MAX_HZ / VOCAL_MIN_HZ)
 
-/** YIN 绝对置信度阈值（越小越严格，0.15 在干净人声轨上兼具高准度与抗颤音稳健性） */
-const YIN_THRESHOLD = 0.15
-/** 最小有效人声长音持续时长（秒） */
-const MIN_NOTE_DURATION_SEC = 0.25
+/** YIN 绝对置信度阈值（越小越严格，0.21 兼顾干净人声准度与快嘴合唱/气声说唱韧性） */
+const YIN_THRESHOLD = 0.21
+/** 最小有效人声唱字持续时长（秒，0.105s 可捕捉 160+ BPM 快嘴 8 分唱字，同时仍过滤 <=0.08s 爆破/气声碎片） */
+const MIN_NOTE_DURATION_SEC = 0.105
 /** 同一延音段内允许的最大相邻帧音高波动（约 2.2 个半音，兼容人声自然颤音） */
 const MAX_PITCH_DRIFT_NORM = 2.2 / (12 * VOCAL_LOG_SPAN)
-/** 同一延音段内允许桥接的最大短暂静音/清辅音帧数（2 帧 ≈ 46ms） */
-const MAX_BRIDGE_UNVOICED_FRAMES = 2
+/** 同一延音段内允许桥接的最大短暂静音/清辅音帧数（3 帧 ≈ 70ms） */
+const MAX_BRIDGE_UNVOICED_FRAMES = 3
 
 /**
  * 整数倍均值降采样至接近 11025Hz，兼顾抗混叠与纯 JS 运行速度
@@ -177,7 +177,7 @@ export function extractVocalNotes(vocals: Float32Array, rawSampleRate: number): 
   if (rmsForQuantile.length === 0) return []
   rmsForQuantile.sort((a, b) => a - b)
   const rmsP95 = rmsForQuantile[Math.min(rmsForQuantile.length - 1, Math.floor(rmsForQuantile.length * 0.95))]
-  const rmsGate = Math.max(0.004, rmsP95 * 0.12)
+  const rmsGate = Math.max(0.0035, rmsP95 * 0.09)
 
   // 2. 逐帧执行 YIN 基频估计（-1 表示无声或非周期性清辅音帧）
   const minLag = Math.max(2, Math.floor(sampleRate / VOCAL_MAX_HZ))

@@ -228,6 +228,40 @@ describe('AudioFeatureExtractor 军鼓提取调优', () => {
     })
     const danceRes = extractor.analyzeWithStems(createStemsFromDrums(danceDrums, sampleRate), danceDrums)
     expect(Math.abs(danceRes.bpm - 128)).toBeLessThanOrEqual(1.5)
+
+    // 4. 126 BPM 动次打次（1/3 拍底鼓 + 2/4 拍军鼓）→ 应锁定 ~126 BPM（不因 1 小节自相关折半为 63）
+    const funkBeat = 60 / 126
+    const funkKicks: number[] = []
+    const funkSnares: number[] = []
+    for (let b = 1; b * funkBeat < durationSec - 0.5; b++) {
+      if (b % 2 === 1) funkKicks.push(b * funkBeat)
+      else funkSnares.push(b * funkBeat)
+    }
+    const funkDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: funkKicks,
+      snareTimes: funkSnares,
+    })
+    const funkRes = extractor.analyzeWithStems(createStemsFromDrums(funkDrums, sampleRate), funkDrums)
+    expect(Math.abs(funkRes.bpm - 126)).toBeLessThanOrEqual(1.5)
+
+    // 5. 160 BPM 疾走流行（1/3 拍底鼓 + 2/4 拍军鼓）→ 应锁定 ~160 BPM（不折半为 80）
+    const fastBeat = 60 / 160
+    const fastKicks: number[] = []
+    const fastSnares: number[] = []
+    for (let b = 1; b * fastBeat < durationSec - 0.5; b++) {
+      if (b % 2 === 1) fastKicks.push(b * fastBeat)
+      else fastSnares.push(b * fastBeat)
+    }
+    const fastDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: fastKicks,
+      snareTimes: fastSnares,
+    })
+    const fastRes = extractor.analyzeWithStems(createStemsFromDrums(fastDrums, sampleRate), fastDrums)
+    expect(Math.abs(fastRes.bpm - 160)).toBeLessThanOrEqual(1.5)
   })
 
   it('无鼓纯器乐曲仅有极微弱鼓轨串音时应置空幽灵底鼓/军鼓并回退混音轨测速', () => {
@@ -303,5 +337,124 @@ describe('AudioFeatureExtractor 军鼓提取调优', () => {
     expect(withCue[0].type).toBe('intro')
     expect(withCue[0].endTime).toBeLessThanOrEqual(9.5)
     expect(withCue[1].type).toBe('verse')
+  })
+
+  it('精准提取吊镲重击 crashOnsets（屏蔽稳态踩镲）与贝斯律动 bassOnsets', () => {
+    const sampleRate = 22050
+    const durationSec = 12
+    const kickTimes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    const snareTimes = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5]
+    const drums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes,
+      snareTimes,
+      hihatIntervalSec: 0.25,
+    })
+
+    // 在 4.0s 与 8.0s 注入两记真实宽频金属吊镲重击（5.2kHz~9.6kHz 多泛音长衰减爆发）
+    const crashFreqs = [5210, 5690, 6170, 6730, 7280, 7840, 8390, 8960, 9520]
+    for (const ct of [4.0, 8.0]) {
+      const start = Math.floor(ct * sampleRate)
+      const len = Math.floor(0.45 * sampleRate)
+      for (let i = 0; i < len && start + i < drums.length; i++) {
+        const env = Math.exp(-i / (0.14 * sampleRate))
+        let splash = 0
+        for (const f of crashFreqs) {
+          splash += Math.sin((2 * Math.PI * f * i) / sampleRate)
+        }
+        drums[start + i] += (splash / crashFreqs.length) * env * 0.95
+      }
+    }
+
+    // 合成干净贝斯轨（110Hz 拨弦起音，覆盖无鼓切分位置）
+    const bass = new Float32Array(drums.length)
+    const bassExpected = [1.25, 2.25, 3.25, 4.25, 5.25, 6.25, 7.25, 8.25, 9.25]
+    for (const bt of bassExpected) {
+      const start = Math.floor(bt * sampleRate)
+      const len = Math.floor(0.22 * sampleRate)
+      for (let i = 0; i < len && start + i < bass.length; i++) {
+        const env = Math.exp(-i / (0.07 * sampleRate))
+        bass[start + i] += Math.sin((2 * Math.PI * 110 * i) / sampleRate) * env * 0.75
+      }
+    }
+
+    const mix = new Float32Array(drums.length)
+    for (let i = 0; i < mix.length; i++) mix[i] = drums[i] * 0.6 + bass[i] * 0.4
+
+    const extractor = new AudioFeatureExtractor()
+    const res = extractor.analyzeWithStems(
+      {
+        drums,
+        bass,
+        other: new Float32Array(drums.length),
+        vocals: new Float32Array(drums.length),
+        sampleRate,
+      },
+      mix,
+    )
+
+    const crashes = res.crashOnsets ?? []
+    expect(crashes.some((t) => Math.abs(t - 4.0) <= 0.12)).toBe(true)
+    expect(crashes.some((t) => Math.abs(t - 8.0) <= 0.12)).toBe(true)
+    // 稳态 0.25s 踩镲不应导致大量误报
+    expect(crashes.length).toBeLessThanOrEqual(4)
+
+    const bassHits = res.bassOnsets ?? []
+    let bassMatched = 0
+    for (const bt of bassExpected) {
+      if (bassHits.some((t) => Math.abs(t - bt) <= 0.08)) bassMatched++
+    }
+    expect(bassMatched / bassExpected.length).toBeGreaterThanOrEqual(0.8)
+  })
+
+  it('开唱即炸场曲目（0.5~4s 连续快嘴人声）取消虚假 intro，纯器乐微弱串音不误报 vocalOnsets', () => {
+    const sampleRate = 22050
+    const durationSec = 24
+    const len = sampleRate * durationSec
+    const extractor = new AudioFeatureExtractor()
+
+    // 1. 构造 0.5s 起每 0.25s 一个短促清晰唱字（类似《偶像》166 BPM 开头）
+    const vocals = new Float32Array(len)
+    const freqs = [330, 392, 440, 494, 523, 587]
+    for (let k = 0; k < 48; k++) {
+      const startSec = 0.5 + k * 0.25
+      const start = Math.floor(startSec * sampleRate)
+      const noteLen = Math.floor(0.14 * sampleRate)
+      const f = freqs[k % freqs.length]
+      for (let i = 0; i < noteLen && start + i < len; i++) {
+        const env = Math.sin((Math.PI * i) / noteLen)
+        vocals[start + i] += Math.sin((2 * Math.PI * f * i) / sampleRate) * 0.6 * env
+      }
+    }
+    const drums = buildSyntheticDrums({
+      sampleRate,
+      durationSec,
+      kickTimes: Array.from({ length: 44 }, (_, i) => 0.5 + i * 0.5),
+      snareTimes: Array.from({ length: 22 }, (_, i) => 1.0 + i * 1.0),
+    })
+    const mix = new Float32Array(len)
+    for (let i = 0; i < len; i++) mix[i] = vocals[i] * 0.55 + drums[i] * 0.45
+
+    const vocalOpenRes = extractor.analyzeWithStems(
+      { drums, bass: new Float32Array(len), other: new Float32Array(len), vocals, sampleRate },
+      mix,
+    )
+    expect((vocalOpenRes.vocalOnsets ?? []).length).toBeGreaterThanOrEqual(16)
+    expect((vocalOpenRes.vocalNotes ?? []).length).toBeGreaterThanOrEqual(16)
+    expect(vocalOpenRes.segments[0]?.type).not.toBe('intro')
+
+    // 2. 纯器乐微弱人声串音（仅 1% 振幅）应被 hasVocalPresence 拦截，输出空 vocalOnsets / vocalNotes
+    const tinyBleed = new Float32Array(len)
+    for (let i = 0; i < len; i++) tinyBleed[i] = vocals[i] * 0.01
+    const instOnly = new Float32Array(len)
+    for (let i = 0; i < len; i++) instOnly[i] = drums[i] * 0.8 + tinyBleed[i]
+
+    const instRes = extractor.analyzeWithStems(
+      { drums, bass: new Float32Array(len), other: drums, vocals: tinyBleed, sampleRate },
+      instOnly,
+    )
+    expect(instRes.vocalOnsets).toEqual([])
+    expect(instRes.vocalNotes).toEqual([])
   })
 })

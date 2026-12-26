@@ -36,8 +36,8 @@ describe('extractVocalNotes (YIN F0)', () => {
     addVocalSegment(vocals, sampleRate, 0.5, 0.9, 220)
     addVocalSegment(vocals, sampleRate, 2.2, 1.2, 440)
     addVocalSegment(vocals, sampleRate, 4.4, 0.8, 659.25)
-    // 插入一段过短的 0.10s 气声碎片（应被 0.25s 阈值过滤）
-    addVocalSegment(vocals, sampleRate, 6.0, 0.10, 330)
+    // 插入一段过短的 0.08s 气声碎片（应被 0.14s 阈值过滤）
+    addVocalSegment(vocals, sampleRate, 6.0, 0.08, 330)
 
     const notes = extractVocalNotes(vocals, sampleRate)
     expect(notes).toHaveLength(3)
@@ -75,5 +75,20 @@ describe('extractVocalNotes (YIN F0)', () => {
     expect(notes.length).toBeGreaterThanOrEqual(2)
     expect(Math.abs(notes[0].pitch - hzToNormalizedVocalPitch(261.63))).toBeLessThan(0.03)
     expect(Math.abs(notes[notes.length - 1].pitch - hzToNormalizedVocalPitch(392.0))).toBeLessThan(0.03)
+  })
+
+  it('能捕捉 0.18s 快速 8 分唱字，同时过滤 0.08s 短促气声碎片', () => {
+    const sampleRate = 22050
+    const vocals = new Float32Array(sampleRate * 4)
+    // 模拟 140 BPM 快唱：3 个 0.18s 短音节 + 1 个 0.08s 气声碎片
+    addVocalSegment(vocals, sampleRate, 0.5, 0.18, 293.66)
+    addVocalSegment(vocals, sampleRate, 0.9, 0.18, 329.63)
+    addVocalSegment(vocals, sampleRate, 1.3, 0.18, 392.0)
+    addVocalSegment(vocals, sampleRate, 2.5, 0.08, 440.0)
+
+    const notes = extractVocalNotes(vocals, sampleRate)
+    expect(notes).toHaveLength(3)
+    expect(notes[0].pitch).toBeLessThan(notes[1].pitch)
+    expect(notes[1].pitch).toBeLessThan(notes[2].pitch)
   })
 })
