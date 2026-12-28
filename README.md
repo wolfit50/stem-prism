@@ -1,20 +1,22 @@
 # stem-prism
 
-独立、零 Python 依赖的 **HTDemucs ONNX 4 分轨音频分析服务**，作为 [Beat Journey](https://github.com/wolfit50/best-journey) 的可选外部算力节点（支持 Windows DirectML 独显、Linux/macOS 多核 CPU 与 CoreML）。
+English | [简体中文](./README.zh-CN.md)
 
-上传原始音频文件（MP3 / M4A / FLAC / WAV），本地通过 FFmpeg 解码 + `onnxruntime-node` 滑窗 4 分轨（`drums / bass / other / vocals`）+ 多频段 FFT 特征提取，仅返回几十 KB 的标准 `AnalysisResult` JSON，**零分轨音频落盘**。
+A standalone, zero-Python **HTDemucs ONNX 4-stem audio analysis worker** designed as an optional external compute node for [Beat Journey](https://github.com/wolfit50/beat-journey) (supporting Windows WebGPU / DirectML GPUs, optional CUDA, macOS CoreML, and multi-core Linux CPU).
 
-## 快速开始
+Upload a raw audio file (MP3 / M4A / FLAC / WAV) to decode it locally via FFmpeg, run sliding-window 4-stem separation (`drums / bass / other / vocals`) with `onnxruntime-node`, extract multi-band FFT rhythm and pitch features, and return a compact `AnalysisResult` JSON (a few dozen KB). Uploaded files are written only to the OS temp directory for decoding and deleted immediately after the request completes—**no separated stem audio is ever saved to disk**.
 
-### 1. 准备环境
+## Quick Start
+
+### 1. Prerequisites
 - Node.js `>= 22.12.0`
-- 系统 `PATH` 中可用的 `ffmpeg`（或通过 `.env` 的 `FFMPEG_PATH` 指定）
-- 准备单文件 4 轨 HTDemucs ONNX 模型并放入 `models/htdemucs-dml.onnx`（模型不进 Git）：
-  - Windows WebGPU / DirectML（AMD / NVIDIA / Intel）推荐：`ferrite-stems/htdemucs-onnx-dml`
-  - 跨平台通用：`StemSplitio/htdemucs-onnx`（标准 316 MB 或 fp16 权重版 166 MB）
-- **可选增强（强烈推荐）**：下载 Spotify Basic Pitch 官方轻量 ONNX 模型（仅 225 KB，Apache-2.0，[spotify/basic-pitch `nmp.onnx`](https://github.com/spotify/basic-pitch/blob/main/basic_pitch/saved_models/icassp_2022/nmp.onnx)）并放至 `models/basic-pitch.onnx`，自动对 `other` 轨进行 88 键复音 MIDI 转录，输出 `otherNotes` 供 4K / 跑酷 / 冲刺使用（缺失时静默跳过）。
+- `ffmpeg` available on `PATH` (or configured via `FFMPEG_PATH` in `.env`)
+- A single-file 4-stem HTDemucs ONNX model placed at `models/htdemucs-dml.onnx` (`models/*.onnx` is git-ignored):
+  - Recommended for Windows WebGPU / DirectML (AMD / NVIDIA / Intel): [`ferrite-stems/htdemucs-onnx-dml`](https://huggingface.co/ferrite-stems/htdemucs-onnx-dml) (MIT, ~354 MB)
+  - Cross-platform alternative: [`StemSplitio/htdemucs-onnx`](https://huggingface.co/StemSplitio/htdemucs-onnx) (`htdemucs.onnx` ~316 MB or `htdemucs_fp16weights.onnx` ~166 MB)
+- **Optional (strongly recommended)**: Download Spotify Basic Pitch's lightweight ONNX model (~225 KB, Apache-2.0, [`spotify/basic-pitch` `nmp.onnx`](https://github.com/spotify/basic-pitch/blob/main/basic_pitch/saved_models/icassp_2022/nmp.onnx)) and place it at `models/basic-pitch.onnx`. It runs 88-key polyphonic transcription on the `other` stem on CPU, then applies top-line melody folding and range clamping to emit `otherNotes` (`midi: 40~96` / E2–C7, with optional `chord` flags). Automatically skipped if the model is missing or `BASIC_PITCH_ENABLED=false`.
 
-### 2. 安装与启动
+### 2. Install, Run, and Verify
 
 ```bash
 pnpm install
@@ -22,30 +24,61 @@ cp .env.example .env
 pnpm dev
 ```
 
-生产模式：
+Production mode:
 
 ```bash
 pnpm build
 pnpm start
 ```
 
-### 3. Windows 后台常驻服务（推荐：任务计划程序）
+Typecheck and tests:
 
-Windows 下建议使用系统自带任务计划程序在**用户交互会话（Session 1）**中静默常驻，既无命令行黑框，又避免 Windows 系统服务 Session 0 隔离导致 WebGPU / DX12 独显不可用：
+```bash
+pnpm typecheck
+pnpm test
+```
+
+### 3. Environment Variables & Security
+
+See `.env.example` for the full template:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | HTTP bind address |
+| `PORT` | `3100` | HTTP port |
+| `WORKER_TOKEN` | empty | Optional auth token checked via `X-Worker-Token` header (disabled when empty) |
+| `DEMUCS_MODEL_PATH` | `./models/htdemucs-dml.onnx` | Path to the single-file 4-stem HTDemucs ONNX model |
+| `DEMUCS_EXECUTION_PROVIDER` | `auto` | `auto` (Windows: `webgpu→dml→cpu`, macOS: `coreml→cpu`, Linux: `cpu`) \| `webgpu` \| `dml` \| `cuda` \| `coreml` \| `cpu` |
+| `DEMUCS_OVERLAP` | `0.25` | Sliding-window overlap ratio (`0.1`–`0.5`) |
+| `DEMUCS_IDLE_RELEASE_MS` | `120000` | Idle timeout (ms) before releasing the ONNX session and VRAM |
+| `BASIC_PITCH_MODEL_PATH` | `./models/basic-pitch.onnx` | Path to the optional Basic Pitch ONNX model |
+| `BASIC_PITCH_ENABLED` | `true` | Enable or disable `otherNotes` transcription |
+| `MAX_UPLOAD_MB` | `150` | Maximum uploaded file size (MB) |
+| `FFMPEG_PATH` | empty | Custom path to the `ffmpeg` executable (defaults to `PATH`) |
+
+> [!WARNING]
+> By default the server binds to `0.0.0.0` with an empty `WORKER_TOKEN` (authentication disabled). For local-only use, set `HOST=127.0.0.1`. When exposing the worker over a LAN, tunnel, or the public internet, **always configure a strong `WORKER_TOKEN`**.
+
+### 4. Background Service
+
+On Windows, running silently via Task Scheduler in the **interactive user session (Session 1)** avoids both console windows and Session 0 isolation issues that prevent WebGPU / DX12 GPU access:
 
 ```bash
 pnpm build
-pnpm service:install   # 注册开机登录自动静默运行并立即启动（任务名 StemPrismWorker）
-pnpm service:status    # 查看任务状态、PID 与 /health 探活
-pnpm service:logs      # 查看最近运行日志（logs/stem-prism.log，>10MB 自动轮转）
-pnpm service:restart   # 重启后台服务
-pnpm service:stop      # 停止后台服务
-pnpm service:uninstall # 停止服务并注销计划任务
+pnpm service:install   # Register silent auto-start on logon and start now (task: StemPrismWorker)
+pnpm service:start     # Start the registered scheduled task
+pnpm service:status    # Show task status, PID, and /health probe result
+pnpm service:logs      # Tail recent logs (logs/stem-prism.log, auto-rotates at >10 MB)
+pnpm service:restart   # Restart the background worker
+pnpm service:stop      # Stop the background worker
+pnpm service:uninstall # Stop the worker and remove the scheduled task
 ```
 
-### 4. 接口说明
+On Linux and macOS, manage `node dist/index.js` with `systemd` or `launchd`, respectively.
 
-- **`GET /health`**：探活与运行状态
+### 5. HTTP API
+
+- **`GET /health`**: Liveness and runtime status (`ok` equals `modelReady`)
   ```json
   {
     "ok": true,
@@ -55,18 +88,29 @@ pnpm service:uninstall # 停止服务并注销计划任务
     "modelReady": true,
     "basicPitchReady": true,
     "sessionLoaded": false,
+    "authRequired": false,
+    "authOk": true,
     "busy": false,
     "queueSize": 0
   }
   ```
 
-- **`POST /analyze`**：上传原始音频并同步返回 `AnalysisResult` JSON
+- **`POST /analyze`**: Upload an audio file via `multipart/form-data` (reads the first file part) and return `AnalysisResult` JSON synchronously
   ```bash
   curl -X POST http://127.0.0.1:3100/analyze \
     -H "X-Worker-Token: your-token" \
     -F "file=@song.flac"
   ```
+  - Common error codes: `400` (not multipart or missing audio file), `401` (invalid token), `413` (exceeds `MAX_UPLOAD_MB`), `503` (HTDemucs model not ready).
+  - Response fields: `version`, `analysisEngine`, `bpm`, `beats`, `onsets`, `energyCurve`, `segments`, `duration`, `sampleRate`, plus stem-derived fields `kickOnsets`, `snareOnsets`, `crashOnsets`, `bassOnsets`, `vocalOnsets`, `melodyOnsets`, `pitchCentroids`, `lowEnergyCurve`, `vocalNotes`, and `otherNotes` (included only when Basic Pitch is enabled and detects notes). `spectralFlux` is marked `@deprecated` and is always an empty array.
 
-## 典型硬件表现（4.5 分钟 / 3 分钟歌曲）
-- **Windows + AMD RX 5700（WebGPU `webgpu`，`overlap=0.12`~`0.25`）**：4.5 分钟约 **23~28 秒**、3 分钟约 **15~18 秒**，与 CPU 误差 `RMSE = 0.000001`，峰值显存 ~2 GB（空闲 2 分钟自动释放）
-- **多核 CPU（`cpu`）**：4.5 分钟约 **67 秒**、3 分钟约 **45 秒**（若硬件加速后端发生数值溢出会自动无缝降级至 CPU）
+## Reference Hardware Performance (4.5-min / 3-min track)
+- **Windows + AMD RX 5700 (WebGPU `webgpu`, `overlap=0.12`–`0.25`)**: ~**23–28 s** for 4.5 min / ~**15–18 s** for 3 min, `RMSE = 0.000001` vs. CPU, ~2 GB peak VRAM (auto-released after 2 min idle)
+- **Multi-core CPU (`cpu`)**: ~**67 s** for 4.5 min / ~**45 s** for 3 min (hardware-accelerated backends automatically fall back to CPU on numerical overflow or runtime errors)
+
+## License & Third-Party Models
+This project's source code is licensed under the [MIT License](./LICENSE).
+
+No model weights are bundled in this repository. Please download them separately and comply with each model's license:
+- HTDemucs ONNX: [`ferrite-stems/htdemucs-onnx-dml`](https://huggingface.co/ferrite-stems/htdemucs-onnx-dml) (MIT, inherited from Meta's Demucs weights) / [`StemSplitio/htdemucs-onnx`](https://huggingface.co/StemSplitio/htdemucs-onnx)
+- Basic Pitch: [`spotify/basic-pitch`](https://github.com/spotify/basic-pitch) (Apache-2.0)
