@@ -5,7 +5,7 @@ import { detectOnsetsFromSpectral, extractSpectralFeatures, quantileSorted } fro
  * 底层节奏与结构分析纯函数模块（相位一致性、小数 BPM 检测、拍点对齐与段落切分）
  * - 输入：单声道 Float32Array PCM、起音/底鼓/军鼓时间点、能量曲线
  * - 输出：小数 BPM、对齐后的拍点序列与乐曲结构段落
- * - 依赖：./dsp-fft.ts（与 beat-journey/server/src/services/audio/dsp-rhythm.ts 保持 100% 同构）
+ * - 依赖：./dsp-fft.ts（核心算法逻辑与 beat-journey/server/src/services/audio/dsp-rhythm.ts 对齐，调用输入按分轨/混音定位各自维护）
  */
 
 /**

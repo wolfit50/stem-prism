@@ -435,7 +435,7 @@ export function detectKickOnsets(samples: Float32Array, sampleRate: number): num
 }
 
 /**
- * 吊镲重击爆发检测（5000~10000Hz 高频通量 + 严格局部/全局倍数门控 + >= 1.5s 冷却）
+ * 吊镲重击爆发检测（5000~10000Hz 高频通量 + 严格局部/全局倍数门控 + >= 3.5s 冷却）
  * 自动过滤稳态 8 分/16 分踩镲，精准拾取进副歌/Drop/桥段的高潮吊镲锚点
  */
 export function detectCrashOnsets(drumSpectral: SpectralFeatures): number[] {
@@ -476,7 +476,7 @@ export function detectCrashOnsets(drumSpectral: SpectralFeatures): number[] {
     }
   }
 
-  // 按爆发强度降序执行 1.5s 非极大值抑制（NMS），确保真正的高潮吊镲稳赢邻近踩镲
+  // 按爆发强度降序执行 3.5s 非极大值抑制（NMS），确保真正的高潮吊镲稳赢邻近踩镲
   scored.sort((a, b) => b.strength - a.strength)
   const selected: number[] = []
   for (const item of scored) {

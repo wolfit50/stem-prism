@@ -39,7 +39,8 @@ export interface AnalysisResult {
   onsets: number[]
   energyCurve: number[]
   segments: Segment[]
-  spectralFlux: number[]
+  /** @deprecated 恒为空数组，保留字段以兼容旧缓存与响应 */
+  spectralFlux?: number[]
   duration: number
   sampleRate: number
   kickOnsets?: number[]
