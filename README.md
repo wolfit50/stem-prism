@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A standalone, zero-Python **HTDemucs ONNX 4-stem audio analysis worker** designed as an optional external compute node for [Beat Journey](https://github.com/wolfit50/beat-journey) (supporting Windows WebGPU / DirectML GPUs, optional CUDA, macOS CoreML, and multi-core Linux CPU).
+A standalone, zero-Python **HTDemucs ONNX 4-stem audio analysis worker** designed as an optional external compute node for [Beat Journey](https://www.wilf.cn/projects/beat-journey) (supporting Windows WebGPU / DirectML GPUs, optional CUDA, macOS CoreML, and multi-core Linux CPU).
 
 Upload a raw audio file (MP3 / M4A / FLAC / WAV) to decode it locally via FFmpeg, run sliding-window 4-stem separation (`drums / bass / other / vocals`) with `onnxruntime-node`, extract multi-band FFT rhythm and pitch features, and return a compact `AnalysisResult` JSON (a few dozen KB). Uploaded files are written only to the OS temp directory for decoding and deleted immediately after the request completes—**no separated stem audio is ever saved to disk**.
 

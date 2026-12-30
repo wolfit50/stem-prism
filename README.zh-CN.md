@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-独立、零 Python 依赖的 **HTDemucs ONNX 4 分轨音频分析服务**，作为 [Beat Journey](https://github.com/wolfit50/beat-journey) 的可选外部算力节点（支持 Windows WebGPU / DirectML 独显、可选 CUDA、macOS CoreML 与 Linux 多核 CPU）。
+独立、零 Python 依赖的 **HTDemucs ONNX 4 分轨音频分析服务**，作为 [Beat Journey](https://www.wilf.cn/projects/beat-journey) 的可选外部算力节点（支持 Windows WebGPU / DirectML 独显、可选 CUDA、macOS CoreML 与 Linux 多核 CPU）。
 
 上传原始音频文件（MP3 / M4A / FLAC / WAV），本地通过 FFmpeg 解码 + `onnxruntime-node` 滑窗 4 分轨（`drums / bass / other / vocals`）+ 多频段 FFT 特征提取，仅返回几十 KB 的标准 `AnalysisResult` JSON；原始上传文件仅在解码期间写入系统临时目录并在请求结束后自动删除，**零分轨音频落盘**。
 
