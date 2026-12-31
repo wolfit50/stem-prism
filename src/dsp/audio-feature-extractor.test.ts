@@ -457,4 +457,55 @@ describe('AudioFeatureExtractor 军鼓提取调优', () => {
     expect(instRes.vocalOnsets).toEqual([])
     expect(instRes.vocalNotes).toEqual([])
   })
+
+  it('中段桥段相位跳变的 128 BPM 摇滚曲与稀疏鼓点 72 BPM 抒情慢歌均不发生倍频/折半误判', () => {
+    const sampleRate = 22050
+    const extractor = new AudioFeatureExtractor()
+
+    // 1. 60s 128 BPM 摇滚曲，30s 处发生半拍相位跳变（导致全曲全局相位互相抵消），滑窗一致性仍应锁回 ~128 BPM
+    const rockDur = 60
+    const beat128 = 60 / 128
+    const rockKicks: number[] = []
+    const rockSnares: number[] = []
+    for (let t = 0.5; t < 29.0; t += beat128) {
+      const idx = Math.round((t - 0.5) / beat128)
+      if (idx % 2 === 0) rockKicks.push(t)
+      else rockSnares.push(t)
+    }
+    // 30s 后偏移半拍，刻意让全局 Rayleigh 相位抵消
+    const phaseShift = beat128 * 0.5
+    for (let t = 30.0 + phaseShift; t < 59.0; t += beat128) {
+      const idx = Math.round((t - (30.0 + phaseShift)) / beat128)
+      if (idx % 2 === 0) rockKicks.push(t)
+      else rockSnares.push(t)
+    }
+    const rockDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec: rockDur,
+      kickTimes: rockKicks,
+      snareTimes: rockSnares,
+    })
+    const rockRes = extractor.analyzeWithStems(createStemsFromDrums(rockDrums, sampleRate), rockDrums)
+    expect(Math.abs(rockRes.bpm - 128)).toBeLessThanOrEqual(1.5)
+
+    // 2. 60s 72 BPM 抒情慢歌（前 32s 静谧无鼓，后 28s 主拍底鼓/军鼓 + 偶发 8 分抢拍底鼓，全曲在 144 BPM 下每拍鼓点 < 0.90）→ 不应翻倍为 144 BPM
+    const balladDur = 60
+    const beat72 = 60 / 72
+    const balladKicks: number[] = []
+    const balladSnares: number[] = []
+    for (let b = 0; 32 + b * beat72 < 58.5; b++) {
+      const t = 32 + b * beat72
+      balladKicks.push(t)
+      if (b % 2 === 1) balladSnares.push(t)
+      if (b % 2 === 0 && t + beat72 * 0.5 < 58.5) balladKicks.push(t + beat72 * 0.5)
+    }
+    const balladDrums = buildSyntheticDrums({
+      sampleRate,
+      durationSec: balladDur,
+      kickTimes: balladKicks,
+      snareTimes: balladSnares,
+    })
+    const balladRes = extractor.analyzeWithStems(createStemsFromDrums(balladDrums, sampleRate), balladDrums)
+    expect(Math.abs(balladRes.bpm - 72)).toBeLessThanOrEqual(1.5)
+  })
 })

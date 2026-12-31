@@ -49,6 +49,49 @@ export function evaluatePhaseCoherence(
   return { coherence, phase, hitRatio: alignedWeight / totalWeight }
 }
 
+/** 单遍 25s 分桶相位一致性：同步产出全曲与分窗一致性，抗中段停顿与漂移 */
+function evaluateBucketCoherence(
+  events: ReadonlyArray<{ time: number; weight: number }>,
+  beatInterval: number,
+  durationSec: number,
+): { effCoh: number; winCoh: number; hitRatio: number } {
+  const buckets = durationSec <= 30 ? 1 : Math.max(1, Math.ceil(durationSec / 25))
+  if (buckets === 1) {
+    const res = evaluatePhaseCoherence(events, beatInterval)
+    return { effCoh: res.coherence, winCoh: res.coherence, hitRatio: res.hitRatio }
+  }
+  const cos = new Float64Array(buckets)
+  const sin = new Float64Array(buckets)
+  const wSum = new Float64Array(buckets)
+  const twoPiOverBeat = (2 * Math.PI) / beatInterval
+  let gCos = 0, gSin = 0, totalW = 0
+  for (let i = 0; i < events.length; i++) {
+    const { time, weight } = events[i]
+    const b = Math.min(buckets - 1, Math.max(0, Math.floor(time / 25)))
+    const angle = time * twoPiOverBeat
+    const c = weight * Math.cos(angle), s = weight * Math.sin(angle)
+    cos[b] += c; sin[b] += s; wSum[b] += weight
+    gCos += c; gSin += s; totalW += weight
+  }
+  if (totalW <= 0) return { effCoh: 0, winCoh: 0, hitRatio: 0 }
+  const phases = new Float64Array(buckets)
+  let winMag = 0
+  for (let b = 0; b < buckets; b++) {
+    if (wSum[b] <= 0) continue
+    winMag += Math.hypot(cos[b], sin[b])
+    phases[b] = (((Math.atan2(sin[b], cos[b]) / (2 * Math.PI)) % 1) + 1) % 1 * beatInterval
+  }
+  let hitW = 0
+  for (let i = 0; i < events.length; i++) {
+    const { time, weight } = events[i]
+    const b = Math.min(buckets - 1, Math.max(0, Math.floor(time / 25)))
+    const rel = (time - phases[b]) / beatInterval
+    if (Math.abs(rel - Math.round(rel)) < 0.12) hitW += weight
+  }
+  const winCoh = winMag / totalW
+  return { effCoh: Math.max(Math.hypot(gCos, gSin) / totalW, winCoh), winCoh, hitRatio: hitW / totalW }
+}
+
 /**
  * BPM 检测：能量包自相关倍频族粗搜 + 120 BPM 拍感先验 + ±3 BPM 小数细搜 + 1x/2x 反拍抵消消歧
  */
@@ -155,48 +198,55 @@ export function detectBPM(
 
   if (weightedEvents.length < 4) return coarseBpm
 
-  // 2. 在粗搜结果 ±3 BPM 范围内以 0.1 BPM 步长细搜小数 BPM（长曲不因量化误差抵消全局相位）
+  const durationSec = samples.length / sampleRate
+  const kickCount = kickOnsets?.length ?? 0
+  const snareCount = snareOnsets?.length ?? 0
+  const totalDrums = kickCount + snareCount
+  // 仅在分轨双鼓均存在时评估每拍鼓点密度，避免无军鼓混音模式低估
+  const drumHpb = (bpm: number): number | null =>
+    kickCount >= 8 && snareCount >= 8 && totalDrums >= 24 && durationSec > 0
+      ? totalDrums / ((durationSec * bpm) / 60)
+      : null
+
+  // 2. ±3 BPM 0.1 步长细搜小数 BPM（兼顾全曲锐度与分桶抗漂移）
   const runFineSearch = (centerBpm: number) => {
     const minFine = Math.max(60, centerBpm - 3)
     const maxFine = Math.min(200, centerBpm + 3)
-    let bestBpm = centerBpm
-    let bestScore = -Infinity
-    let bestCoherence = 0
+    let bestBpm = centerBpm, bestScore = -Infinity, bestWinCoh = 0
     for (let step = 0; step <= Math.round((maxFine - minFine) * 10); step++) {
       const bpm = Math.round((minFine + step * 0.1) * 10) / 10
-      const { coherence, hitRatio } = evaluatePhaseCoherence(weightedEvents, 60 / bpm)
-      const distPenalty = Math.abs(bpm - centerBpm) * 0.004
-      const score = coherence * 0.6 + hitRatio * 0.4 - distPenalty
+      const { effCoh, winCoh, hitRatio } = evaluateBucketCoherence(weightedEvents, 60 / bpm, durationSec)
+      const score = effCoh * 0.6 + hitRatio * 0.4 - Math.abs(bpm - centerBpm) * 0.004
       if (score > bestScore) {
-        bestScore = score
-        bestBpm = bpm
-        bestCoherence = coherence
+        bestScore = score; bestBpm = bpm; bestWinCoh = winCoh
       }
     }
-    return { bpm: bestBpm, coherence: bestCoherence }
+    return { bpm: bestBpm, winCoh: bestWinCoh }
   }
 
   let bestFine = runFineSearch(coarseBpm)
 
-  // 3. 1x vs 2x 反拍抵消消歧：4/4 动次打次在折半拍速下底鼓/军鼓相位相差 180° 会互相抵消，升至 2x 后相位一致性显著跃升
+  // 3a. 1x → 2x（反拍抵消 / 每拍鼓点过密 >=3.2 救回折半快歌）
   if (coarseBpm <= 100 && coarseBpm * 2 <= 200) {
-    const p1 = peakNear(coarseBpm)
-    const p2 = peakNear(coarseBpm * 2)
-    const peakRatio = p1 > 0 ? p2 / p1 : 0
-    if (peakRatio >= 0.45) {
-      const doubleFine = runFineSearch(coarseBpm * 2)
-      const isBackbeatCancel =
-        bestFine.coherence < 0.22 &&
-        doubleFine.coherence >= 0.28 &&
-        doubleFine.coherence >= bestFine.coherence * 1.8
-      const isStrongDouble =
-        coarseBpm <= 78 &&
-        doubleFine.coherence >= 0.25 &&
-        doubleFine.coherence >= bestFine.coherence + 0.12
-      if (isBackbeatCancel || isStrongDouble) {
-        bestFine = doubleFine
-      }
+    const p1 = peakNear(coarseBpm), p2 = peakNear(coarseBpm * 2)
+    const ratio = p1 > 0 ? p2 / p1 : 0
+    const d1 = drumHpb(bestFine.bpm)
+    if (ratio >= 0.30 || (d1 !== null && d1 >= 3.2 && ratio >= 0.15)) {
+      const dbl = runFineSearch(coarseBpm * 2)
+      const w1 = bestFine.winCoh, w2 = dbl.winCoh
+      const shouldDouble =
+        (w1 < 0.22 && w2 >= 0.20 && w2 >= w1 * 1.8) ||
+        (d1 !== null && d1 >= 3.2 && w2 >= w1 * 0.9) ||
+        (coarseBpm <= 78 && ratio >= 0.45 && w2 >= 0.25 && w2 >= w1 + 0.12 && (d1 === null || d1 >= 1.8))
+      if (shouldDouble) bestFine = dbl
     }
+  }
+
+  // 3b. 2x → 0.5x（整曲每拍鼓点 <0.9 拦住抒情慢歌翻倍）
+  const dCur = bestFine.bpm >= 120 ? drumHpb(bestFine.bpm) : null
+  if (dCur !== null && dCur < 0.90 && peakNear(bestFine.bpm * 0.5) >= peakNear(bestFine.bpm) * 0.45) {
+    const half = runFineSearch(bestFine.bpm * 0.5)
+    if (half.winCoh >= 0.18) bestFine = half
   }
 
   return bestFine.bpm
