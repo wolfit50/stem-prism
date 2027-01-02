@@ -120,6 +120,7 @@ export function createApp(options: AppOptions = {}): {
             ready: s.modelReady,
             provider: s.provider,
             sessionLoaded: s.sessionLoaded,
+            ...(s.fallbackReason ? { fallbackReason: s.fallbackReason } : {}),
           },
         ]
       }),
@@ -130,6 +131,7 @@ export function createApp(options: AppOptions = {}): {
       activeModel,
       defaultModel,
       provider: activeStatus.provider,
+      ...(activeStatus.fallbackReason ? { fallbackReason: activeStatus.fallbackReason } : {}),
       model: activeStatus.model,
       modelReady: activeStatus.modelReady,
       availableModels,
