@@ -70,3 +70,27 @@ export interface MonoStems {
 }
 
 export type ExecutionProviderChoice = 'auto' | 'webgpu' | 'dml' | 'cuda' | 'coreml' | 'cpu'
+
+export type StemModelId = 'htdemucs' | 'scnet-tran'
+
+export interface StemSeparatorStatus {
+  id: StemModelId
+  model: string
+  modelPath: string
+  modelReady: boolean
+  provider: string
+  providers: string[]
+  sessionLoaded: boolean
+  overlap: number
+  idleReleaseMs: number
+  fallbackReason?: string
+}
+
+export interface IStemSeparator {
+  getStatus(): StemSeparatorStatus
+  separateToMonoStems(
+    stereo: StereoPCM,
+    onProgress?: (ratio: number) => void,
+  ): Promise<MonoStems>
+  release(): Promise<void>
+}

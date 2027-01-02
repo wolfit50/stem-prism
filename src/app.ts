@@ -8,17 +8,34 @@ import multipart from '@fastify/multipart'
 import PQueue from 'p-queue'
 import { AudioFeatureExtractor, mixStereoToMono } from './dsp/audio-feature-extractor.js'
 import { BasicPitchTranscriber } from './services/basic-pitch-transcriber.js'
+import { ScnetTranSeparator } from './services/scnet-tran-separator.js'
 import { StemSeparator } from './services/stem-separator.js'
-import type { AnalysisResult } from './types.js'
+import type { AnalysisResult, IStemSeparator, StemModelId } from './types.js'
+
+const SUPPORTED_MODELS: readonly StemModelId[] = ['htdemucs', 'scnet-tran']
+
+export function isStemModelId(value: string): value is StemModelId {
+  return value === 'htdemucs' || value === 'scnet-tran'
+}
+
+export function resolveDefaultModel(raw: string | undefined): StemModelId {
+  const normalized = raw?.trim().toLowerCase()
+  return normalized && isStemModelId(normalized) ? normalized : 'htdemucs'
+}
 
 export interface AppOptions {
   workerToken?: string
   maxUploadMb?: number
-  separator?: StemSeparator
+  /** 兼容旧入参：单分离器模式，自动挂载到对应模型 ID 并作为默认模型 */
+  separator?: IStemSeparator
+  /** 多分离器映射（可选覆盖 htdemucs / scnet-tran 实例） */
+  separators?: Partial<Record<StemModelId, IStemSeparator>>
+  /** 默认分离模型（缺省读取环境变量 STEM_MODEL，再回退 htdemucs） */
+  defaultModel?: StemModelId
   extractor?: AudioFeatureExtractor
   basicPitch?: BasicPitchTranscriber
   /** 可选自定义解码函数（用于 HTTP 集成测试） */
-  analyzeFileOverride?: (filePath: string) => Promise<AnalysisResult>
+  analyzeFileOverride?: (filePath: string, model: StemModelId) => Promise<AnalysisResult>
 }
 
 function parsePositiveEnv(raw: string | undefined, fallback: number): number {
@@ -36,13 +53,32 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 
 export function createApp(options: AppOptions = {}): {
   app: FastifyInstance
-  separator: StemSeparator
+  separator: IStemSeparator
+  separators: Record<StemModelId, IStemSeparator>
   basicPitch: BasicPitchTranscriber
+  releaseAll: () => Promise<void>
 } {
   const workerToken = (options.workerToken ?? process.env.WORKER_TOKEN ?? '').trim()
   const maxUploadMb = options.maxUploadMb ?? parsePositiveEnv(process.env.MAX_UPLOAD_MB, 150)
   const maxUploadBytes = Math.max(1, Math.floor(maxUploadMb * 1024 * 1024))
-  const separator = options.separator ?? new StemSeparator()
+
+  const singleSeparatorId = options.separator?.getStatus().id
+  const separators: Record<StemModelId, IStemSeparator> = {
+    htdemucs:
+      options.separators?.htdemucs ??
+      (singleSeparatorId === 'htdemucs' ? options.separator! : new StemSeparator()),
+    'scnet-tran':
+      options.separators?.['scnet-tran'] ??
+      (singleSeparatorId === 'scnet-tran' ? options.separator! : new ScnetTranSeparator()),
+  }
+
+  const defaultModel: StemModelId =
+    options.defaultModel ??
+    singleSeparatorId ??
+    resolveDefaultModel(process.env.STEM_MODEL)
+
+  let activeModel: StemModelId = defaultModel
+
   const extractor = options.extractor ?? new AudioFeatureExtractor()
   const basicPitch = options.basicPitch ?? new BasicPitchTranscriber()
   const queue = new PQueue({ concurrency: 1 })
@@ -72,16 +108,33 @@ export function createApp(options: AppOptions = {}): {
   }
 
   app.get('/health', async (req) => {
-    const st = separator.getStatus()
+    const activeStatus = separators[activeModel].getStatus()
     const bp = basicPitch.getStatus()
+    const availableModels = Object.fromEntries(
+      SUPPORTED_MODELS.map((id) => {
+        const s = separators[id].getStatus()
+        return [
+          id,
+          {
+            model: s.model,
+            ready: s.modelReady,
+            provider: s.provider,
+            sessionLoaded: s.sessionLoaded,
+          },
+        ]
+      }),
+    )
     return {
-      ok: st.modelReady,
+      ok: activeStatus.modelReady,
       engine: 'demucs-onnx-v1',
-      provider: st.provider,
-      model: st.model,
-      modelReady: st.modelReady,
+      activeModel,
+      defaultModel,
+      provider: activeStatus.provider,
+      model: activeStatus.model,
+      modelReady: activeStatus.modelReady,
+      availableModels,
       basicPitchReady: bp.ready,
-      sessionLoaded: st.sessionLoaded,
+      sessionLoaded: activeStatus.sessionLoaded,
       authRequired: Boolean(workerToken),
       authOk: isTokenValid(req),
       busy: queue.pending > 0,
@@ -96,9 +149,12 @@ export function createApp(options: AppOptions = {}): {
       return reply.code(400).send({ error: 'Expected multipart/form-data' })
     }
 
-    const st = separator.getStatus()
-    if (!st.modelReady && !options.analyzeFileOverride) {
-      return reply.code(503).send({ error: `Model not ready: ${st.model}` })
+    const queryModelRaw = (req.query as Record<string, unknown> | undefined)?.model
+    let requestedModelRaw = typeof queryModelRaw === 'string' ? queryModelRaw.trim().toLowerCase() : ''
+    if (requestedModelRaw && !isStemModelId(requestedModelRaw)) {
+      return reply.code(400).send({
+        error: `Unsupported model "${requestedModelRaw}". Supported: ${SUPPORTED_MODELS.join(', ')}`,
+      })
     }
 
     const tmpFile = path.join(os.tmpdir(), `sp-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -118,7 +174,23 @@ export function createApp(options: AppOptions = {}): {
           } else {
             part.file.resume()
           }
+        } else if (part.type === 'field' && part.fieldname === 'model') {
+          const val = String(part.value ?? '').trim().toLowerCase()
+          if (val) requestedModelRaw = val
         }
+      }
+
+      if (requestedModelRaw && !isStemModelId(requestedModelRaw)) {
+        return reply.code(400).send({
+          error: `Unsupported model "${requestedModelRaw}". Supported: ${SUPPORTED_MODELS.join(', ')}`,
+        })
+      }
+
+      const targetModel: StemModelId = requestedModelRaw ? (requestedModelRaw as StemModelId) : defaultModel
+      const targetSeparator = separators[targetModel]
+      const targetStatus = targetSeparator.getStatus()
+      if (!targetStatus.modelReady && !options.analyzeFileOverride) {
+        return reply.code(503).send({ error: `Model not ready: ${targetStatus.model} (${targetModel})` })
       }
 
       if (!hasFile) {
@@ -129,12 +201,17 @@ export function createApp(options: AppOptions = {}): {
       }
 
       const result = await queue.add<AnalysisResult>(async () => {
+        // 切换分离器前先释放旧 ONNX Session，防止 8GB 显卡上多模型显存叠加
+        if (activeModel !== targetModel) {
+          await separators[activeModel].release()
+          activeModel = targetModel
+        }
         if (options.analyzeFileOverride) {
-          return options.analyzeFileOverride(tmpFile)
+          return options.analyzeFileOverride(tmpFile, targetModel)
         }
         const stereo = await extractor.decodeToStereoPCM(tmpFile, 44100)
         const mixMono = mixStereoToMono(stereo)
-        const stems = await separator.separateToMonoStems(stereo)
+        const stems = await targetSeparator.separateToMonoStems(stereo)
         const analysis = extractor.analyzeWithStems(stems, mixMono)
         if (basicPitch.isReady()) {
           try {
@@ -157,5 +234,13 @@ export function createApp(options: AppOptions = {}): {
     }
   })
 
-  return { app, separator, basicPitch }
+  const releaseAll = async (): Promise<void> => {
+    await Promise.all([
+      separators.htdemucs.release(),
+      separators['scnet-tran'].release(),
+      basicPitch.release(),
+    ])
+  }
+
+  return { app, separator: separators[defaultModel], separators, basicPitch, releaseAll }
 }

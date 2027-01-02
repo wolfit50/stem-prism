@@ -21,7 +21,7 @@ export function maxValue(arr: ArrayLike<number>, floor = -Infinity): number {
   return max
 }
 
-interface FftWorkspace {
+export interface FftWorkspace {
   size: number
   hann: Float32Array
   bitRev: Uint16Array
@@ -47,7 +47,7 @@ const LOG_CENTROID_MIN_HZ = 80
 const LOG_CENTROID_MAX_HZ = 6000
 const LOG_CENTROID_SPAN = Math.log2(LOG_CENTROID_MAX_HZ / LOG_CENTROID_MIN_HZ)
 
-function createFftWorkspace(size: number): FftWorkspace {
+export function createFftWorkspace(size: number): FftWorkspace {
   const hann = new Float32Array(size)
   for (let i = 0; i < size; i++) {
     hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (size - 1)))
@@ -86,9 +86,9 @@ function createFftWorkspace(size: number): FftWorkspace {
 }
 
 /**
- * 原地 Radix-2 Cooley-Tukey FFT（纯 Float32Array 复用，零帧内堆分配）
+ * 原地 Radix-2 Cooley-Tukey FFT / 逆 FFT（纯 Float32Array 复用，零帧内堆分配；inverse=true 时按 1/N 归一化）
  */
-function fftInPlace(ws: FftWorkspace): void {
+export function fftInPlace(ws: FftWorkspace, inverse = false): void {
   const { size, bitRev, cosTable, sinTable, re, im } = ws
 
   for (let i = 0; i < size; i++) {
@@ -99,6 +99,7 @@ function fftInPlace(ws: FftWorkspace): void {
     }
   }
 
+  const sign = inverse ? -1 : 1
   for (let len = 2; len <= size; len <<= 1) {
     const halfLen = len >> 1
     const step = size / len
@@ -106,7 +107,7 @@ function fftInPlace(ws: FftWorkspace): void {
       for (let j = 0; j < halfLen; j++) {
         const k = j * step
         const wr = cosTable[k]
-        const wi = sinTable[k]
+        const wi = sign * sinTable[k]
         const uIdx = i + j
         const vIdx = uIdx + halfLen
         const vr = re[vIdx] * wr - im[vIdx] * wi
@@ -118,6 +119,18 @@ function fftInPlace(ws: FftWorkspace): void {
       }
     }
   }
+
+  if (inverse) {
+    const invSize = 1 / size
+    for (let i = 0; i < size; i++) {
+      re[i] *= invSize
+      im[i] *= invSize
+    }
+  }
+}
+
+export function ifftInPlace(ws: FftWorkspace): void {
+  fftInPlace(ws, true)
 }
 
 /**

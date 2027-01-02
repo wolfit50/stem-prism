@@ -5,7 +5,7 @@ const host = process.env.HOST?.trim() || '0.0.0.0'
 const rawPort = process.env.PORT?.trim()
 const port = rawPort && Number.isFinite(Number(rawPort)) ? Number(rawPort) : 3100
 
-const { app, separator, basicPitch } = createApp()
+const { app, releaseAll } = createApp()
 
 let shuttingDown = false
 const shutdown = async (signal: string) => {
@@ -14,8 +14,7 @@ const shutdown = async (signal: string) => {
   app.log.info(`Received ${signal}, closing HTTP server and releasing ONNX sessions...`)
   try {
     await app.close()
-    await separator.release()
-    await basicPitch.release()
+    await releaseAll()
   } finally {
     process.exit(0)
   }
