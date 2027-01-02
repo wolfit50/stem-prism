@@ -11,7 +11,7 @@
 ### 1. 准备环境
 - Node.js `>= 22.12.0`
 - 系统 `PATH` 中可用的 `ffmpeg`（或通过 `.env` 的 `FFMPEG_PATH` 指定）
-- 准备单文件 4 轨 HTDemucs ONNX 模型并放入 `models/htdemucs-dml.onnx`（`models/*.onnx` 不入库）：
+- 准备单文件 4 轨 HTDemucs ONNX 模型并放入 `models/htdemucs-dml.onnx`（`models/*.onnx` 不入库）。可直接运行 `pnpm model:download` 自动下载并校验 SHA-256（也可按需指定 `pnpm model:download htdemucs|basic-pitch|scnet-tran`）：
   - Windows WebGPU / DirectML（AMD / NVIDIA / Intel）推荐：[`ferrite-stems/htdemucs-onnx-dml`](https://huggingface.co/ferrite-stems/htdemucs-onnx-dml)（MIT，约 354 MB）
   - 跨平台通用：[`StemSplitio/htdemucs-onnx`](https://huggingface.co/StemSplitio/htdemucs-onnx)（标准 `htdemucs.onnx` 约 316 MB 或 `htdemucs_fp16weights.onnx` 约 166 MB）
 - **可选增强（强烈推荐）**：下载 Spotify Basic Pitch 官方轻量 ONNX 模型（约 225 KB，Apache-2.0，[`spotify/basic-pitch` `nmp.onnx`](https://github.com/spotify/basic-pitch/blob/main/basic_pitch/saved_models/icassp_2022/nmp.onnx)）并放至 `models/basic-pitch.onnx`。服务会在 CPU 上对 `other` 轨进行 88 键复音转录，经 Top-Line 主旋律折叠与音域裁剪后输出 `otherNotes`（`midi: 40~96` / E2~C7，附带可选 `chord` 标记）供 4K / 跑酷 / 冲刺使用；模型缺失或设置 `BASIC_PITCH_ENABLED=false` 时自动跳过。
@@ -48,9 +48,9 @@ pnpm test
 | `PORT` | `3100` | HTTP 监听端口 |
 | `WORKER_TOKEN` | 空 | 可选鉴权 Token（通过请求头 `X-Worker-Token` 校验；留空则不校验） |
 | `DEMUCS_MODEL_PATH` | `./models/htdemucs-dml.onnx` | 单文件 4 轨 HTDemucs ONNX 模型路径 |
-| `DEMUCS_EXECUTION_PROVIDER` | `auto` | `auto`（Windows `webgpu→dml→cpu`，macOS `coreml→cpu`，Linux `cpu`）\| `webgpu` \| `dml` \| `cuda` \| `coreml` \| `cpu` |
-| `DEMUCS_OVERLAP` | `0.25` | 滑窗重叠率（`0.1` ~ `0.5`） |
-| `DEMUCS_IDLE_RELEASE_MS` | `120000` | 空闲自动释放 ONNX Session / 显存的超时时间（毫秒） |
+| `STEM_EXECUTION_PROVIDER` | `auto` | 通用推理后端：`auto`（Windows `webgpu→dml→cpu`，macOS `coreml→cpu`，Linux `cpu`）\| `webgpu` \| `dml` \| `cuda` \| `coreml` \| `cpu` |
+| `STEM_IDLE_RELEASE_MS` | `120000` | 通用空闲自动释放 ONNX Session / 显存的超时时间（毫秒） |
+| `DEMUCS_OVERLAP` | `0.25` | HTDemucs 滑窗重叠率（`0.1` ~ `0.5`） |
 | `BASIC_PITCH_MODEL_PATH` | `./models/basic-pitch.onnx` | 可选 Basic Pitch ONNX 模型路径 |
 | `BASIC_PITCH_ENABLED` | `true` | 是否启用 `otherNotes` 转录 |
 | `MAX_UPLOAD_MB` | `150` | 单文件最大上传体积（MB） |

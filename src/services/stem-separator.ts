@@ -53,12 +53,12 @@ export class StemSeparator implements IStemSeparator {
     const rawModelPath = options.modelPath?.trim() || process.env.DEMUCS_MODEL_PATH?.trim() || './models/htdemucs-dml.onnx'
     const rawProvider = (
       options.provider ??
-      (process.env.DEMUCS_EXECUTION_PROVIDER?.trim() as ExecutionProviderChoice | undefined) ??
+      (process.env.STEM_EXECUTION_PROVIDER?.trim() as ExecutionProviderChoice | undefined) ??
       'auto'
     )
     const rawOverlap = options.overlap ?? parseFiniteEnv(process.env.DEMUCS_OVERLAP, 0.25)
     this.overlap = Math.min(0.5, Math.max(0.1, Number.isFinite(rawOverlap) ? rawOverlap : 0.25))
-    const rawIdleMs = options.idleReleaseMs ?? parseFiniteEnv(process.env.DEMUCS_IDLE_RELEASE_MS, 120_000)
+    const rawIdleMs = options.idleReleaseMs ?? parseFiniteEnv(process.env.STEM_IDLE_RELEASE_MS, 120_000)
     const idleReleaseMs = Math.max(0, Number.isFinite(rawIdleMs) ? rawIdleMs : 120_000)
 
     this.ortHost = new OrtSessionHost({

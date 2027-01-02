@@ -107,10 +107,10 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
 
   it('环境变量留空时回退到默认 overlap 与 idleReleaseMs', () => {
     const prevOverlap = process.env.DEMUCS_OVERLAP
-    const prevIdle = process.env.DEMUCS_IDLE_RELEASE_MS
+    const prevIdle = process.env.STEM_IDLE_RELEASE_MS
     try {
       process.env.DEMUCS_OVERLAP = ''
-      process.env.DEMUCS_IDLE_RELEASE_MS = '   '
+      process.env.STEM_IDLE_RELEASE_MS = '   '
       const sep = new StemSeparator({ provider: 'cpu' })
       const st = sep.getStatus()
       expect(st.overlap).toBe(0.25)
@@ -118,8 +118,8 @@ describe('StemSeparator Overlap-Add & AudioFeatureExtractor stems', () => {
     } finally {
       if (prevOverlap === undefined) delete process.env.DEMUCS_OVERLAP
       else process.env.DEMUCS_OVERLAP = prevOverlap
-      if (prevIdle === undefined) delete process.env.DEMUCS_IDLE_RELEASE_MS
-      else process.env.DEMUCS_IDLE_RELEASE_MS = prevIdle
+      if (prevIdle === undefined) delete process.env.STEM_IDLE_RELEASE_MS
+      else process.env.STEM_IDLE_RELEASE_MS = prevIdle
     }
   })
 

@@ -11,7 +11,7 @@ Upload a raw audio file (MP3 / M4A / FLAC / WAV) to decode it locally via FFmpeg
 ### 1. Prerequisites
 - Node.js `>= 22.12.0`
 - `ffmpeg` available on `PATH` (or configured via `FFMPEG_PATH` in `.env`)
-- A single-file 4-stem HTDemucs ONNX model placed at `models/htdemucs-dml.onnx` (`models/*.onnx` is git-ignored):
+- A single-file 4-stem HTDemucs ONNX model placed at `models/htdemucs-dml.onnx` (`models/*.onnx` is git-ignored). You can download and verify all models automatically with `pnpm model:download` (or pick one: `pnpm model:download htdemucs|basic-pitch|scnet-tran`):
   - Recommended for Windows WebGPU / DirectML (AMD / NVIDIA / Intel): [`ferrite-stems/htdemucs-onnx-dml`](https://huggingface.co/ferrite-stems/htdemucs-onnx-dml) (MIT, ~354 MB)
   - Cross-platform alternative: [`StemSplitio/htdemucs-onnx`](https://huggingface.co/StemSplitio/htdemucs-onnx) (`htdemucs.onnx` ~316 MB or `htdemucs_fp16weights.onnx` ~166 MB)
 - **Optional (strongly recommended)**: Download Spotify Basic Pitch's lightweight ONNX model (~225 KB, Apache-2.0, [`spotify/basic-pitch` `nmp.onnx`](https://github.com/spotify/basic-pitch/blob/main/basic_pitch/saved_models/icassp_2022/nmp.onnx)) and place it at `models/basic-pitch.onnx`. It runs 88-key polyphonic transcription on the `other` stem on CPU, then applies top-line melody folding and range clamping to emit `otherNotes` (`midi: 40~96` / E2–C7, with optional `chord` flags). Automatically skipped if the model is missing or `BASIC_PITCH_ENABLED=false`.
@@ -48,9 +48,9 @@ See `.env.example` for the full template:
 | `PORT` | `3100` | HTTP port |
 | `WORKER_TOKEN` | empty | Optional auth token checked via `X-Worker-Token` header (disabled when empty) |
 | `DEMUCS_MODEL_PATH` | `./models/htdemucs-dml.onnx` | Path to the single-file 4-stem HTDemucs ONNX model |
-| `DEMUCS_EXECUTION_PROVIDER` | `auto` | `auto` (Windows: `webgpu→dml→cpu`, macOS: `coreml→cpu`, Linux: `cpu`) \| `webgpu` \| `dml` \| `cuda` \| `coreml` \| `cpu` |
-| `DEMUCS_OVERLAP` | `0.25` | Sliding-window overlap ratio (`0.1`–`0.5`) |
-| `DEMUCS_IDLE_RELEASE_MS` | `120000` | Idle timeout (ms) before releasing the ONNX session and VRAM |
+| `STEM_EXECUTION_PROVIDER` | `auto` | Shared backend for all stem models: `auto` (Windows: `webgpu→dml→cpu`, macOS: `coreml→cpu`, Linux: `cpu`) \| `webgpu` \| `dml` \| `cuda` \| `coreml` \| `cpu` |
+| `STEM_IDLE_RELEASE_MS` | `120000` | Shared idle timeout (ms) before releasing the ONNX session and VRAM |
+| `DEMUCS_OVERLAP` | `0.25` | HTDemucs sliding-window overlap ratio (`0.1`–`0.5`) |
 | `BASIC_PITCH_MODEL_PATH` | `./models/basic-pitch.onnx` | Path to the optional Basic Pitch ONNX model |
 | `BASIC_PITCH_ENABLED` | `true` | Enable or disable `otherNotes` transcription |
 | `MAX_UPLOAD_MB` | `150` | Maximum uploaded file size (MB) |

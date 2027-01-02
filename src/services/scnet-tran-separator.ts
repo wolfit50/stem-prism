@@ -204,12 +204,12 @@ export class ScnetTranSeparator implements IStemSeparator {
       './models/scnet-tran-core-2.75s-v1.onnx'
     const rawProvider = (
       options.provider ??
-      (process.env.SCNET_TRAN_EXECUTION_PROVIDER?.trim() as ExecutionProviderChoice | undefined) ??
+      (process.env.STEM_EXECUTION_PROVIDER?.trim() as ExecutionProviderChoice | undefined) ??
       'auto'
     )
     const rawOverlap = options.overlap ?? parseFiniteEnv(process.env.SCNET_TRAN_OVERLAP, 0.5)
     this.overlap = Math.min(0.5, Math.max(0.1, Number.isFinite(rawOverlap) ? rawOverlap : 0.5))
-    const rawIdleMs = options.idleReleaseMs ?? parseFiniteEnv(process.env.SCNET_TRAN_IDLE_RELEASE_MS, 120_000)
+    const rawIdleMs = options.idleReleaseMs ?? parseFiniteEnv(process.env.STEM_IDLE_RELEASE_MS, 120_000)
     const idleReleaseMs = Math.max(0, Number.isFinite(rawIdleMs) ? rawIdleMs : 120_000)
 
     this.ortHost = new OrtSessionHost({

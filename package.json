@@ -24,7 +24,7 @@
     "service:logs": "node scripts/service-task.mjs logs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "model:download:scnet-tran": "node scripts/download-scnet-tran.mjs"
+    "model:download": "node scripts/download-model.mjs"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.10",
